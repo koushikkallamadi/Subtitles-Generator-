@@ -1,5 +1,5 @@
 import { Palette } from 'lucide-react';
-import type { PremiumCaptionConfig } from '../../lib/captionStyle';
+import type { CaptionStylePatch, PremiumCaptionConfig } from '../../lib/captionStyle';
 
 const inputClass = 'h-8 min-w-0 rounded-lg border border-gray-700 bg-[#202229] px-2 text-xs text-gray-100 outline-none focus:border-[#dc735c]';
 
@@ -21,7 +21,7 @@ function ToggleField({ label, value, onChange }: { label: string; value: boolean
   return <Field label={label}><input aria-label={label} type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} className="h-4 w-4 accent-[#D65A26]" /></Field>;
 }
 
-export default function PremiumControls({ config, onChange }: { config: PremiumCaptionConfig; onChange: (patch: Partial<PremiumCaptionConfig>) => void }) {
+export default function PremiumControls({ config, onChange }: { config: PremiumCaptionConfig; onChange: (patch: NonNullable<CaptionStylePatch['premium']>) => void }) {
   const setSweep = (patch: Partial<PremiumCaptionConfig['lightSweep']>) => onChange({ lightSweep: { ...config.lightSweep, ...patch } });
   const setWeight = (field: 'support' | 'emphasis', value: number) => onChange({ fontWeight: { ...config.fontWeight, [field]: value } });
   const updateGradient = (index: 0 | 1, color: string) => {
@@ -58,9 +58,29 @@ export default function PremiumControls({ config, onChange }: { config: PremiumC
         <NumberField label="Support weight" value={config.fontWeight.support} min={100} max={900} step={100} onChange={(value) => setWeight('support', value)} />
         <NumberField label="Emphasis weight" value={config.fontWeight.emphasis} min={100} max={900} step={100} onChange={(value) => setWeight('emphasis', value)} />
         <ColorField label="Supporting text" value={config.textColor} onChange={(textColor) => onChange({ textColor })} />
+        <ColorField label="Supporting outline" value={config.textOutlineColor} onChange={(textOutlineColor) => onChange({ textOutlineColor })} />
+        <NumberField label="Supporting outline width" value={config.textOutlineWidth} min={0} max={12} step={0.5} unit="px / 1080h" onChange={(textOutlineWidth) => onChange({ textOutlineWidth })} />
+        <ToggleField label="Supporting drop shadow" value={config.dropShadow.enabled} onChange={(enabled) => onChange({ dropShadow: { enabled } })} />
+        {config.dropShadow.enabled && <>
+          <ColorField label="Supporting shadow color" value={config.dropShadow.color} onChange={(color) => onChange({ dropShadow: { color } })} />
+          <NumberField label="Supporting shadow X" value={config.dropShadow.x} min={-40} max={40} step={0.5} unit="px / 1080h" onChange={(x) => onChange({ dropShadow: { x } })} />
+          <NumberField label="Supporting shadow Y" value={config.dropShadow.y} min={-40} max={40} step={0.5} unit="px / 1080h" onChange={(y) => onChange({ dropShadow: { y } })} />
+          <NumberField label="Supporting shadow blur" value={config.dropShadow.blur} min={0} max={80} step={0.5} unit="px / 1080h" onChange={(blur) => onChange({ dropShadow: { blur } })} />
+          <NumberField label="Supporting shadow opacity" value={config.dropShadow.opacity} min={0} max={100} step={1} unit="%" onChange={(opacity) => onChange({ dropShadow: { opacity } })} />
+        </>}
         <Field label="Case"><select aria-label="Premium case" className={`${inputClass} w-full`} value={config.caseTransform} onChange={(event) => onChange({ caseTransform: event.target.value as PremiumCaptionConfig['caseTransform'] })}>{['lowercase', 'uppercase', 'none'].map((value) => <option key={value}>{value}</option>)}</select></Field>
         <NumberField label="Text size" value={config.fontSizeBase} min={1} max={20} step={0.1} unit="% video h" onChange={(fontSizeBase) => onChange({ fontSizeBase })} />
-        <NumberField label="Emphasis ratio" value={config.ratioScale} min={1.8} max={2.5} step={0.05} unit="×" onChange={(ratioScale) => onChange({ ratioScale })} />
+        <NumberField label="Emphasis ratio" value={config.ratioScale} min={1.3} max={2.5} step={0.05} unit="×" onChange={(ratioScale) => onChange({ ratioScale })} />
+        <ColorField label="Emphasis outline" value={config.emphasisOutlineColor} onChange={(emphasisOutlineColor) => onChange({ emphasisOutlineColor })} />
+        <NumberField label="Outline width" value={config.emphasisOutlineWidth} min={0} max={20} step={0.5} unit="px / 1080h" onChange={(emphasisOutlineWidth) => onChange({ emphasisOutlineWidth })} />
+        <ToggleField label="Emphasis drop shadow" value={config.emphasisShadow.enabled} onChange={(enabled) => onChange({ emphasisShadow: { enabled } })} />
+        {config.emphasisShadow.enabled && <>
+          <ColorField label="Emphasis shadow color" value={config.emphasisShadow.color} onChange={(color) => onChange({ emphasisShadow: { color } })} />
+          <NumberField label="Emphasis shadow X" value={config.emphasisShadow.x} min={-40} max={40} step={0.5} unit="px / 1080h" onChange={(x) => onChange({ emphasisShadow: { x } })} />
+          <NumberField label="Emphasis shadow Y" value={config.emphasisShadow.y} min={-40} max={40} step={0.5} unit="px / 1080h" onChange={(y) => onChange({ emphasisShadow: { y } })} />
+          <NumberField label="Emphasis shadow blur" value={config.emphasisShadow.blur} min={0} max={80} step={0.5} unit="px / 1080h" onChange={(blur) => onChange({ emphasisShadow: { blur } })} />
+          <NumberField label="Emphasis shadow opacity" value={config.emphasisShadow.opacity} min={0} max={100} step={1} unit="%" onChange={(opacity) => onChange({ emphasisShadow: { opacity } })} />
+        </>}
         <NumberField label="Line gap" value={config.lineGap} min={0} max={0.4} step={0.01} unit="× line size" onChange={(lineGap) => onChange({ lineGap })} />
         <NumberField label="Vertical position" value={config.positionY} min={0} max={100} unit="%" onChange={(positionY) => onChange({ positionY })} />
         <NumberField label="Maximum width" value={config.maxWidthPercent} min={40} max={88} unit="%" onChange={(maxWidthPercent) => onChange({ maxWidthPercent })} />

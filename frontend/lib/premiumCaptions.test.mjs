@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CAPTION_PRESETS, PREMIUM_PRESETS } from './captionPresets.ts';
 import { DEFAULT_PREMIUM_CONFIG } from './captionStyle.ts';
-import { chunkPremiumWords, paddedGlyphWidth, selectPremiumChunk, selectPremiumEmphasisIndex, shrinkPremiumTextScale, transformPremiumWord } from './premiumCaptions.ts';
+import { chunkPremiumWords, paddedGlyphWidth, selectPremiumChunk, selectPremiumEmphasisIndex, transformPremiumWord } from './premiumCaptions.ts';
 
 const measure = (text, size) => text.length * size * .48;
 const buildChunks = (text, width = 960, config = DEFAULT_PREMIUM_CONFIG) => chunkPremiumWords(text.split(/\s+/).filter(Boolean), config, width, 105.6, measure);
@@ -20,24 +20,23 @@ test('endukante phrase uses one support line and one emphasis word', () => {
   assert.deepEqual(chunk.words.filter((_, index) => index !== chunk.emphasisIndex), ['endukante', 'ee', 'unit']);
 });
 
-test('long Telugu-in-English word stays intact and shrinks to fit the 88% width', () => {
+test('long Telugu-in-English word stays intact without changing its configured size', () => {
   const chunks = buildChunks('chepinchukondi.', 950);
   assert.equal(chunks.length, 1);
   assert.deepEqual(chunks[0].words, ['chepinchukondi.']);
-  assert.ok(chunks[0].emphasisScale >= .55);
-  assert.ok(measure('chepinchukondi.', 105.6 * 1.8 * chunks[0].emphasisScale) <= 950);
-  assert.equal(shrinkPremiumTextScale(1400, 420), .55);
+  assert.equal('emphasisScale' in chunks[0], false);
+  assert.equal(DEFAULT_PREMIUM_CONFIG.ratioScale, 1.5);
 });
 
 test('includes glyph overhang and symmetric horizontal padding in fit width', () => {
   const fontSize = 200;
   const measured = paddedGlyphWidth({ width: 520, actualBoundingBoxLeft: 270, actualBoundingBoxRight: 265 }, 'prices', fontSize);
   assert.equal(measured, 270 + 265 - 5 * 4 + 200);
-  assert.ok(shrinkPremiumTextScale(measured, 600) < 1);
+  assert.ok(measured > 600);
 });
 
-test('Premium sweep has a fixed 55 percent default and no speed setting', () => {
-  assert.equal(DEFAULT_PREMIUM_CONFIG.lightSweep.position, 55);
+test('Premium sweep has a fixed default position and no speed setting', () => {
+  assert.equal(DEFAULT_PREMIUM_CONFIG.lightSweep.position, 70);
   assert.equal('speed' in DEFAULT_PREMIUM_CONFIG.lightSweep, false);
 });
 
@@ -54,10 +53,10 @@ test('chunks long mixed captions without wrapping or orphaning words across 20 s
     assert.equal(chunks.flatMap((chunk) => chunk.words).join(' '), text, `word sequence changed: ${text}`);
     assert.ok(chunks.every((chunk) => chunk.words.length <= 4));
     assert.ok(chunks.every((chunk) => chunk.words.length === 1 || chunk.words.filter((_, i) => i !== chunk.emphasisIndex).length <= 3));
-    assert.ok(chunks.every((chunk) => chunk.supportScale >= .55 && chunk.emphasisScale >= .55));
+    assert.ok(chunks.every((chunk) => !('supportScale' in chunk) && !('emphasisScale' in chunk)));
     for (const chunk of chunks) {
       const support = chunk.words.filter((_, i) => i !== chunk.emphasisIndex).join(' ');
-      if (support) assert.ok(measure(support.toLowerCase(), 105.6 * chunk.supportScale) <= 960);
+      if (support) assert.ok(measure(support.toLowerCase(), 105.6) <= 960 || chunk.words.length === 1);
     }
   }
 });

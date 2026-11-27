@@ -16,7 +16,7 @@ function rgba(hex: string, opacity: number) {
 }
 
 /** Builds every Premium word effect from one alphabetic-baseline glyph mask. */
-function renderWordLayer(word: string, font: string, fill: string, size: number, weight: number, width: number, height: number, scale: number, glow: { color: string; opacity: number; radius: number; frameHeight: number }, sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean }) {
+function renderWordLayer(word: string, font: string, fill: string, size: number, weight: number, width: number, height: number, scale: number, glow: { color: string; opacity: number; radius: number; frameHeight: number }, sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean }, outline: { color: string; width: number }, shadow: { enabled: boolean; x: number; y: number; blur: number; color: string; opacity: number }) {
   const measure = document.createElement('canvas').getContext('2d')!;
   measure.font = `${weight} ${size}px ${font}`;
   const metrics = measure.measureText(word);
@@ -33,6 +33,14 @@ function renderWordLayer(word: string, font: string, fill: string, size: number,
   const y = padY + metrics.actualBoundingBoxAscent;
   const glyph = document.createElement('canvas'); glyph.width = canvas.width; glyph.height = canvas.height;
   const g = glyph.getContext('2d')!; g.setTransform(scale, 0, 0, scale, 0, 0); g.font = measure.font; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillStyle = '#fff'; g.fillText(word, x, y);
+  if (shadow.enabled) {
+    const shadowCanvas = document.createElement('canvas'); shadowCanvas.width = canvas.width; shadowCanvas.height = canvas.height;
+    const sh = shadowCanvas.getContext('2d')!; sh.setTransform(scale, 0, 0, scale, 0, 0); sh.shadowColor = rgba(shadow.color, shadow.opacity); sh.shadowOffsetX = shadow.x * height / 1080; sh.shadowOffsetY = shadow.y * height / 1080; sh.shadowBlur = shadow.blur * height / 1080;
+    sh.drawImage(glyph, 0, 0, canvas.width / scale, canvas.height / scale);
+    sh.globalCompositeOperation = 'destination-out'; sh.shadowColor = 'transparent'; sh.shadowBlur = 0; sh.shadowOffsetX = 0; sh.shadowOffsetY = 0;
+    sh.drawImage(glyph, 0, 0, canvas.width / scale, canvas.height / scale);
+    ctx.drawImage(shadowCanvas, 0, 0, canvas.width / scale, canvas.height / scale);
+  }
   const glowCanvas = document.createElement('canvas'); glowCanvas.width = canvas.width; glowCanvas.height = canvas.height;
   const gc = glowCanvas.getContext('2d')!; gc.setTransform(scale, 0, 0, scale, 0, 0); gc.globalCompositeOperation = 'screen';
   for (const [ratio, alpha] of [[.012,.55],[.03,.35],[.065,.22]] as const) {
@@ -40,7 +48,9 @@ function renderWordLayer(word: string, font: string, fill: string, size: number,
     gc.shadowOffsetX = 5000; gc.drawImage(glyph, -5000, 0, canvas.width / scale, canvas.height / scale); gc.restore();
   }
   ctx.globalCompositeOperation = 'screen'; ctx.drawImage(glowCanvas, 0, 0, canvas.width / scale, canvas.height / scale); ctx.globalCompositeOperation = 'source-over';
-  ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = fill.split('|')[0]; ctx.font = measure.font; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(word, x, y); ctx.restore();
+  ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.font = measure.font; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  if (outline.width > 0) { ctx.lineJoin = 'round'; ctx.lineWidth = outline.width * height / 1080; ctx.strokeStyle = outline.color; ctx.strokeText(word, x, y); }
+  ctx.fillStyle = fill.split('|')[0]; ctx.fillText(word, x, y); ctx.restore();
   // A narrow, feathered inner rim keeps the purple fill dominant.
   const edgeMask = document.createElement('canvas'); edgeMask.width = canvas.width; edgeMask.height = canvas.height;
   const edge = edgeMask.getContext('2d')!; edge.setTransform(scale, 0, 0, scale, 0, 0); edge.drawImage(glyph, 0, 0, canvas.width / scale, canvas.height / scale);
@@ -60,12 +70,12 @@ function renderWordLayer(word: string, font: string, fill: string, size: number,
   return { canvas, padX, padY, ascent: metrics.actualBoundingBoxAscent, width: wordWidth, height: wordHeight };
 }
 
-function drawPremiumBigWord(ctx: CanvasRenderingContext2D, word: string, x: number, y: number, settings: Parameters<typeof renderWordLayer>[1] extends never ? never : { font: string; fill: string; size: number; weight: number; width: number; height: number; scale: number; glow: { color: string; opacity: number; radius: number; frameHeight: number }; sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean } }) {
-  const layer = renderWordLayer(word, settings.font, settings.fill, settings.size, settings.weight, settings.width, settings.height, settings.scale, settings.glow, settings.sweep);
+function drawPremiumBigWord(ctx: CanvasRenderingContext2D, word: string, x: number, y: number, settings: Parameters<typeof renderWordLayer>[1] extends never ? never : { font: string; fill: string; size: number; weight: number; width: number; height: number; scale: number; glow: { color: string; opacity: number; radius: number; frameHeight: number }; sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean }; outline: { color: string; width: number }; shadow: { enabled: boolean; x: number; y: number; blur: number; color: string; opacity: number } }) {
+  const layer = renderWordLayer(word, settings.font, settings.fill, settings.size, settings.weight, settings.width, settings.height, settings.scale, settings.glow, settings.sweep, settings.outline, settings.shadow);
   ctx.drawImage(layer.canvas, x - layer.padX, y - layer.padY - layer.ascent, layer.canvas.width / settings.scale, layer.canvas.height / settings.scale);
 }
 
-function PremiumBigWordCanvas({ word, font, fill, size, weight, frame, glow, sweep, quality }: { word: string; font: string; fill: string; size: number; weight: number; frame: CaptionFrame; glow: { color: string; opacity: number; radius: number }; sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean }; quality: number }) {
+function PremiumBigWordCanvas({ word, font, fill, size, weight, frame, glow, sweep, quality, outline, shadow }: { word: string; font: string; fill: string; size: number; weight: number; frame: CaptionFrame; glow: { color: string; opacity: number; radius: number }; sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean }; quality: number; outline: { color: string; width: number }; shadow: { enabled: boolean; x: number; y: number; blur: number; color: string; opacity: number } }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const canvas = ref.current; if (!canvas) return;
@@ -76,8 +86,8 @@ function PremiumBigWordCanvas({ word, font, fill, size, weight, frame, glow, swe
     canvas.style.width = `${canvas.width / scale}px`;
     canvas.style.height = `${canvas.height / scale}px`;
     const out = canvas.getContext('2d'); if (!out) return; out.setTransform(scale, 0, 0, scale, 0, 0);
-    drawPremiumBigWord(out, word, padX, padY + m.actualBoundingBoxAscent, { font, fill, size, weight, width: frame.width, height: frame.height, scale, glow: { ...glow, frameHeight: frame.height }, sweep });
-  }, [word, font, fill, size, weight, frame.width, frame.height, glow.color, glow.opacity, glow.radius, sweep.enabled, sweep.position, sweep.intensity, sweep.width, sweep.angle, sweep.topEdge, quality]);
+    drawPremiumBigWord(out, word, padX, padY + m.actualBoundingBoxAscent, { font, fill, size, weight, width: frame.width, height: frame.height, scale, glow: { ...glow, frameHeight: frame.height }, sweep, outline, shadow });
+  }, [word, font, fill, size, weight, frame.width, frame.height, glow.color, glow.opacity, glow.radius, sweep.enabled, sweep.position, sweep.intensity, sweep.width, sweep.angle, sweep.topEdge, quality, outline.color, outline.width, shadow.enabled, shadow.x, shadow.y, shadow.blur, shadow.color, shadow.opacity]);
   return <canvas ref={ref} aria-hidden="true" style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%,-50%)', pointerEvents: 'none', zIndex: 3 }} />;
 }
 
@@ -116,10 +126,9 @@ function PremiumCaptionBlock({ style, text, words, activeWordIndex, revealedWord
   const supportingWords = chunkTokens.map((word, index) => ({ word, index })).filter((item) => item.index !== emphasisIndex);
   const supportingText = supportingWords.map(({ word }) => transformPremiumWord(word, config)).join(' ');
   const frameRatio = Math.max(1, containerSize.height) / 1080;
-  const blockScale = Math.max(.55, Math.min(chunk.supportScale, chunk.emphasisScale));
-  const renderedSupportSize = supportSize * blockScale;
   const emphasisSize = supportSize * config.ratioScale;
-  const actualEmphasisSize = emphasisSize * blockScale;
+  const renderedSupportSize = supportSize;
+  const actualEmphasisSize = emphasisSize;
 
   const isVisible = (globalIndex: number) => !style.reveal.enabled || globalIndex <= revealedWordIndex;
   const shadow = config.dropShadow.enabled ? `${config.dropShadow.x * frameRatio}px ${config.dropShadow.y * frameRatio}px ${config.dropShadow.blur * frameRatio}px ${rgba(config.dropShadow.color, config.dropShadow.opacity)}` : 'none';
@@ -140,7 +149,7 @@ function PremiumCaptionBlock({ style, text, words, activeWordIndex, revealedWord
   };
 
   return <div key={`${words?.[0]?.start ?? 0}-${chunkOffset}`} className={`premium-caption-block ${className || ''}`} style={{ ...boxStyle, position: 'relative', display: 'flex', width: '100%', maxWidth: `${Math.min(88, config.maxWidthPercent)}%`, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: `${renderedSupportSize * (config.lineGap ?? .1)}px`, whiteSpace: 'nowrap', overflow: 'visible', textAlign: 'center', lineHeight: config.lineHeight, transformOrigin: 'center center', animation: `premiumCaptionEnter ${config.inDuration}ms ${easing} both`, textRendering: config.quality > 1 ? 'geometricPrecision' : 'auto', WebkitFontSmoothing: 'antialiased' }}>
-    {supportingWords.length > 0 && <div className="premium-caption-support" style={{ position: 'relative', zIndex: config.zIndex.support, width: 'max-content', maxWidth: 'none', boxSizing: 'content-box', padding: 0, fontFamily: `${cssFontFamily(fontForText(config.fontFamily, supportingText))}, "Noto Sans Telugu", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif`, fontSize: `${renderedSupportSize}px`, fontWeight: config.fontWeight.support, color: config.textColor, lineHeight: config.lineHeight, letterSpacing: '-0.02em', textAlign: 'center', textShadow: shadow, textTransform: 'none', whiteSpace: 'nowrap', wordBreak: 'normal', overflowWrap: 'normal', overflow: 'visible' }}>
+    {supportingWords.length > 0 && <div className="premium-caption-support" style={{ position: 'relative', zIndex: config.zIndex.support, width: 'max-content', maxWidth: 'none', boxSizing: 'content-box', padding: 0, fontFamily: `${cssFontFamily(fontForText(config.fontFamily, supportingText))}, "Noto Sans Telugu", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif`, fontSize: `${renderedSupportSize}px`, fontWeight: config.fontWeight.support, color: config.textColor, lineHeight: config.lineHeight, letterSpacing: '-0.02em', textAlign: 'center', textShadow: shadow, WebkitTextStroke: `${config.textOutlineWidth * frameRatio}px ${config.textOutlineColor}`, paintOrder: 'stroke fill', textTransform: 'none', whiteSpace: 'nowrap', wordBreak: 'normal', overflowWrap: 'normal', overflow: 'visible' }}>
       {supportingWords.map(({ word, index }) => {
         const globalIndex = chunkOffset + index;
         const tokenText = transformPremiumWord(word, config);
@@ -149,7 +158,7 @@ function PremiumCaptionBlock({ style, text, words, activeWordIndex, revealedWord
       })}
     </div>}
     {emphasisWord && isVisible(emphasisGlobalIndex) && <div className="premium-caption-emphasis" style={{ position: 'relative', width: 'max-content', maxWidth: 'none', whiteSpace: 'nowrap', wordBreak: 'normal', overflowWrap: 'normal', overflow: 'visible', isolation: 'isolate' }}>
-      <span style={line2Style}>{emphasisText}<PremiumBigWordCanvas word={emphasisText} font={`${cssFontFamily(fontForText(config.fontFamily, emphasisText))}, "Noto Sans Telugu", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif`} fill={config.accentGradient.join('|')} size={actualEmphasisSize} weight={config.fontWeight.emphasis} frame={containerSize} glow={{ color: config.glowColor, opacity: config.glowExposure, radius: config.glowRadius }} sweep={{ enabled: config.lightSweep.enabled, position: config.lightSweep.position, intensity: config.lightSweep.intensity, width: config.lightSweep.width, angle: config.lightSweep.angle, topEdge: config.lightSweep.topEdge }} quality={config.quality} /></span>
+      <span style={line2Style}>{emphasisText}<PremiumBigWordCanvas word={emphasisText} font={`${cssFontFamily(fontForText(config.fontFamily, emphasisText))}, "Noto Sans Telugu", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif`} fill={config.accentGradient.join('|')} size={actualEmphasisSize} weight={config.fontWeight.emphasis} frame={containerSize} glow={{ color: config.glowColor, opacity: config.glowExposure, radius: config.glowRadius }} sweep={{ enabled: config.lightSweep.enabled, position: config.lightSweep.position, intensity: config.lightSweep.intensity, width: config.lightSweep.width, angle: config.lightSweep.angle, topEdge: config.lightSweep.topEdge }} quality={config.quality} outline={{ color: config.emphasisOutlineColor, width: config.emphasisOutlineWidth }} shadow={config.emphasisShadow} /></span>
     </div>}
     {void fontsReady}
   </div>;

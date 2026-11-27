@@ -33,6 +33,11 @@ export type PremiumCaptionConfig = {
   ratioScale: number;
   fontSizeBase: number;
   strokeWidth: number;
+  emphasisOutlineColor: string;
+  emphasisOutlineWidth: number;
+  emphasisShadow: { enabled: boolean; x: number; y: number; blur: number; color: string; opacity: number };
+  textOutlineColor: string;
+  textOutlineWidth: number;
   textColor: string;
   uppercaseOverride: string[];
   verticalSafeZone: { top: number; bottom: number; left: number; right: number };
@@ -51,8 +56,10 @@ export const DEFAULT_PREMIUM_CONFIG: PremiumCaptionConfig = {
   easing: 'easeOutBack', fontFamily: 'Poppins', fontWeight: { support: 600, emphasis: 800 },
   glowColor: '#4F5BFF', glowBlur: [23.04, 57.6, 124.8], glowIntensity: .6, highlightMode: 'word',
   inDuration: 120, justify: 'center', karaokeFill: '#9EACFF', lineHeight: .95, linesPerChunk: 2,
-  maxWidthPercent: 88, neonLayers: 4, outDuration: 80, positionY: 67, quality: 2, ratioScale: 2.05,
-  fontSizeBase: 5.5, strokeWidth: 0, textColor: '#FFFFFF', uppercaseOverride: [],
+  maxWidthPercent: 88, neonLayers: 4, outDuration: 80, positionY: 67, quality: 2, ratioScale: 1.5,
+  fontSizeBase: 5.5, strokeWidth: 0, emphasisOutlineColor: '#FFFFFF', emphasisOutlineWidth: 6,
+  emphasisShadow: { enabled: true, x: 0, y: 5, blur: 4, color: '#000000', opacity: 75 },
+  textOutlineColor: '#141414', textOutlineWidth: 3, textColor: '#FFFFFF', uppercaseOverride: [],
   verticalSafeZone: { top: 8, bottom: 8, left: 8, right: 8 }, wordsPerChunk: { min: 2, max: 4 },
   xOffset: 0, yOffset: 0, zIndex: { glow: 0, fill: 1, support: 2 }, emphasisStrategy: 'last', emphasisWord: '',
 };
@@ -76,18 +83,21 @@ export type CaptionStyle = {
   background: { enabled: boolean; color: string; opacity: number; paddingPx: number; radius: number };
 };
 
+export type PremiumCaptionPatch = Omit<Partial<PremiumCaptionConfig>, 'lightSweep' | 'dropShadow' | 'emphasisShadow' | 'fontWeight' | 'verticalSafeZone' | 'wordsPerChunk' | 'zIndex'> & {
+  lightSweep?: Partial<PremiumCaptionConfig['lightSweep']>;
+  dropShadow?: Partial<PremiumCaptionConfig['dropShadow']>;
+  emphasisShadow?: Partial<PremiumCaptionConfig['emphasisShadow']>;
+  fontWeight?: Partial<PremiumCaptionConfig['fontWeight']>;
+  verticalSafeZone?: Partial<PremiumCaptionConfig['verticalSafeZone']>;
+  wordsPerChunk?: Partial<PremiumCaptionConfig['wordsPerChunk']>;
+  zIndex?: Partial<PremiumCaptionConfig['zIndex']>;
+};
+
 export type CaptionStylePatch = Partial<Omit<CaptionStyle, 'position' | 'highlight' | 'wordEmphasis' | 'premium' | 'reveal' | 'stroke' | 'background'>> & {
   position?: Partial<CaptionStyle['position']>;
   highlight?: Partial<CaptionStyle['highlight']>;
   wordEmphasis?: Partial<CaptionStyle['wordEmphasis']>;
-  premium?: Partial<PremiumCaptionConfig> & {
-    lightSweep?: Partial<PremiumCaptionConfig['lightSweep']>;
-    dropShadow?: Partial<PremiumCaptionConfig['dropShadow']>;
-    fontWeight?: Partial<PremiumCaptionConfig['fontWeight']>;
-    verticalSafeZone?: Partial<PremiumCaptionConfig['verticalSafeZone']>;
-    wordsPerChunk?: Partial<PremiumCaptionConfig['wordsPerChunk']>;
-    zIndex?: Partial<PremiumCaptionConfig['zIndex']>;
-  };
+  premium?: PremiumCaptionPatch;
   reveal?: Partial<CaptionStyle['reveal']>;
   stroke?: Partial<CaptionStyle['stroke']>;
   background?: Partial<CaptionStyle['background']>;
@@ -124,6 +134,7 @@ export function validateCaptionStyle(input: unknown): CaptionStyle {
   const background = old ? { enabled: value.background, color: value.backgroundColor, opacity: value.backgroundOpacity, paddingPx: value.backgroundPadding, radius: value.backgroundRadius } : value.background || {};
   const premium = { ...DEFAULT_PREMIUM_CONFIG, ...(value.premium || {}) };
   const premiumDropShadow = { ...DEFAULT_PREMIUM_CONFIG.dropShadow, ...(value.premium?.dropShadow || {}) };
+  const premiumEmphasisShadow = { ...DEFAULT_PREMIUM_CONFIG.emphasisShadow, ...(value.premium?.emphasisShadow || {}) };
   const premiumFontWeight = { ...DEFAULT_PREMIUM_CONFIG.fontWeight, ...(value.premium?.fontWeight || {}) };
   const premiumSafeZone = { ...DEFAULT_PREMIUM_CONFIG.verticalSafeZone, ...(value.premium?.verticalSafeZone || {}) };
   const premiumWordsPerChunk = { ...DEFAULT_PREMIUM_CONFIG.wordsPerChunk, ...(value.premium?.wordsPerChunk || {}) };
@@ -202,9 +213,21 @@ export function validateCaptionStyle(input: unknown): CaptionStyle {
       outDuration: clamp(premium.outDuration, 0, 2000, DEFAULT_PREMIUM_CONFIG.outDuration),
       positionY: clamp(premium.positionY, 0, 100, DEFAULT_PREMIUM_CONFIG.positionY),
       quality: clamp(premium.quality, 1, 4, DEFAULT_PREMIUM_CONFIG.quality),
-      ratioScale: clamp(premium.ratioScale, 1, 3, DEFAULT_PREMIUM_CONFIG.ratioScale),
+      ratioScale: clamp(premium.ratioScale, 1.3, 3, DEFAULT_PREMIUM_CONFIG.ratioScale),
       fontSizeBase: clamp(premium.fontSizeBase, 1, 20, DEFAULT_PREMIUM_CONFIG.fontSizeBase),
       strokeWidth: clamp(premium.strokeWidth, 0, 12, DEFAULT_PREMIUM_CONFIG.strokeWidth),
+      emphasisOutlineColor: color(premium.emphasisOutlineColor, DEFAULT_PREMIUM_CONFIG.emphasisOutlineColor),
+      emphasisOutlineWidth: clamp(premium.emphasisOutlineWidth, 0, 20, DEFAULT_PREMIUM_CONFIG.emphasisOutlineWidth),
+      emphasisShadow: {
+        enabled: bool(premiumEmphasisShadow.enabled, DEFAULT_PREMIUM_CONFIG.emphasisShadow.enabled),
+        x: clamp(premiumEmphasisShadow.x, -40, 40, DEFAULT_PREMIUM_CONFIG.emphasisShadow.x),
+        y: clamp(premiumEmphasisShadow.y, -40, 40, DEFAULT_PREMIUM_CONFIG.emphasisShadow.y),
+        blur: clamp(premiumEmphasisShadow.blur, 0, 80, DEFAULT_PREMIUM_CONFIG.emphasisShadow.blur),
+        color: color(premiumEmphasisShadow.color, DEFAULT_PREMIUM_CONFIG.emphasisShadow.color),
+        opacity: clamp(premiumEmphasisShadow.opacity, 0, 100, DEFAULT_PREMIUM_CONFIG.emphasisShadow.opacity),
+      },
+      textOutlineColor: color(premium.textOutlineColor, DEFAULT_PREMIUM_CONFIG.textOutlineColor),
+      textOutlineWidth: clamp(premium.textOutlineWidth, 0, 12, DEFAULT_PREMIUM_CONFIG.textOutlineWidth),
       textColor: color(premium.textColor, DEFAULT_PREMIUM_CONFIG.textColor),
       uppercaseOverride: Array.isArray(premium.uppercaseOverride) ? premium.uppercaseOverride.filter((value: unknown): value is string => typeof value === 'string').slice(0, 64) : [],
       verticalSafeZone: {
@@ -240,7 +263,7 @@ export function validateCaptionStyle(input: unknown): CaptionStyle {
 export function mergeCaptionStyle(current: CaptionStyle, patch: CaptionStylePatch): CaptionStyle {
   return validateCaptionStyle({ ...current, ...patch,
     position: { ...current.position, ...patch.position }, highlight: { ...current.highlight, ...patch.highlight }, wordEmphasis: { ...current.wordEmphasis, ...patch.wordEmphasis },
-    premium: { ...current.premium, ...patch.premium, lightSweep: { ...current.premium.lightSweep, ...patch.premium?.lightSweep }, dropShadow: { ...current.premium.dropShadow, ...patch.premium?.dropShadow }, fontWeight: { ...current.premium.fontWeight, ...patch.premium?.fontWeight }, verticalSafeZone: { ...current.premium.verticalSafeZone, ...patch.premium?.verticalSafeZone }, wordsPerChunk: { ...current.premium.wordsPerChunk, ...patch.premium?.wordsPerChunk }, zIndex: { ...current.premium.zIndex, ...patch.premium?.zIndex } },
+    premium: { ...current.premium, ...patch.premium, lightSweep: { ...current.premium.lightSweep, ...patch.premium?.lightSweep }, dropShadow: { ...current.premium.dropShadow, ...patch.premium?.dropShadow }, emphasisShadow: { ...current.premium.emphasisShadow, ...patch.premium?.emphasisShadow }, fontWeight: { ...current.premium.fontWeight, ...patch.premium?.fontWeight }, verticalSafeZone: { ...current.premium.verticalSafeZone, ...patch.premium?.verticalSafeZone }, wordsPerChunk: { ...current.premium.wordsPerChunk, ...patch.premium?.wordsPerChunk }, zIndex: { ...current.premium.zIndex, ...patch.premium?.zIndex } },
     reveal: { ...current.reveal, ...patch.reveal }, stroke: { ...current.stroke, ...patch.stroke }, background: { ...current.background, ...patch.background },
   });
 }
