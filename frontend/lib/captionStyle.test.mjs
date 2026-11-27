@@ -21,7 +21,7 @@ test('Premium preset defaults to the editable purple stacked caption config', ()
   const preset = CAPTION_PRESETS.find((item) => item.name === 'Premium');
   assert.ok(preset);
   assert.equal(preset.style.premium.enabled, true);
-  assert.equal(preset.style.premium.ratioScale, 1.5);
+  assert.equal(preset.style.premium.ratioScale, 1.8);
   assert.equal(preset.style.premium.accentColor, '#5638FF');
   assert.equal(preset.style.premium.gradientEnabled, false);
   assert.equal(preset.style.premium.glowColor, '#5B8CFF');

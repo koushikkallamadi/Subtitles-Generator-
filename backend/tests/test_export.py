@@ -56,30 +56,6 @@ class ProbeVideoTests(unittest.TestCase):
 
 
 class PremiumExportTests(unittest.TestCase):
-    def test_vertical_premium_export_keeps_fixed_highlight_ratio_for_short_and_long_words(self):
-        style = {"premium": {
-            "enabled": True, "fontFamily": "Poppins", "fontSizeBase": 5.5,
-            "ratioScale": 1.5, "maxWidthPercent": 88, "quality": 2,
-            "wordsPerChunk": {"max": 4}, "fontWeight": {"support": 600, "emphasis": 800},
-            "inDuration": 120, "outDuration": 80,
-        }}
-        cues = [
-            {"start": 0, "end": 1, "text": "we can go", "words": [
-                {"text": token, "start": index * .25, "end": (index + 1) * .25}
-                for index, token in enumerate(["we", "can", "go"])
-            ]},
-            {"start": 1, "end": 2, "text": "this happens automatically", "words": [
-                {"text": token, "start": 1 + index / 3, "end": 1 + (index + 1) / 3}
-                for index, token in enumerate(["this", "happens", "automatically"])
-            ]},
-        ]
-
-        ass = export.build_ass(cues, style, 1080, 1920)
-        self.assertIn(r"\fs316.80", ass)
-        self.assertIn(r"\fs211.20", ass)
-        self.assertIn("automatically", ass)
-        self.assertNotRegex(ass, r"\\fs[^}]+\\fscx(?!85|100)")
-
     def test_premium_export_uses_stacked_text_glow_and_premium_geometry(self):
         style = {
             "premium": {
@@ -121,9 +97,6 @@ class PremiumExportTests(unittest.TestCase):
         self.assertIn("PlayResY: 3840", ass)
         self.assertIn(r"\N", ass)
         self.assertIn(r"\fs380.16", ass)
-        self.assertNotRegex(ass, r"\\fs[^}]+\\fscx(?!85|100)")
-        self.assertIn(r"\bord", ass)
-        self.assertIn(r"\yshad", ass)
         self.assertIn(r"\blur", ass)
         sweep_lines = [line for line in ass.splitlines() if line.startswith("Dialogue: 2,")]
         self.assertTrue(sweep_lines)
@@ -153,7 +126,6 @@ class PremiumExportTests(unittest.TestCase):
         self.assertIn(r"endukante ee unit\N{", ass)
         self.assertIn("}prices", ass)
         self.assertNotIn("chepinchukond\\Ni", ass)
-        self.assertNotRegex(ass, r"\\fs[^}]+\\fscx(?!85|100)")
 
 
 if __name__ == "__main__":
