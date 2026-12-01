@@ -1,5 +1,7 @@
 import unittest
 import sys
+import asyncio
+from unittest.mock import AsyncMock, patch
 
 # test_export stubs media helpers for its isolated export tests. Remove that
 # stub before importing the transcription services during unittest discovery.
@@ -11,6 +13,7 @@ if media_stub is not None and not hasattr(media_stub, "get_media_duration"):
         delattr(services_package, "media")
 
 from app.services.segmentation import clamp_cues_to_duration
+from app.services.transcription.base import TranscriptionResult, WordTimestamp
 from app.services.transcription.sarvam import SarvamProvider
 
 
@@ -33,6 +36,44 @@ class TranscriptionTimingTests(unittest.TestCase):
         self.assertEqual(len(words), 2)
         self.assertEqual(words[0].start, 10.0)
         self.assertEqual(words[-1].end, 11.0)
+
+    def test_missing_word_end_adds_chunk_offset_once(self):
+        provider = SarvamProvider()
+        words, estimated = provider._parse_timestamps(
+            timestamps_data=None,
+            raw_words=[{"word": "solar", "start": 1.2}],
+            transcript="solar",
+            time_offset=10.0,
+            duration=2.0,
+        )
+
+        self.assertFalse(estimated)
+        self.assertEqual(len(words), 1)
+        self.assertEqual(words[0].start, 11.2)
+        self.assertEqual(words[0].end, 11.5)
+
+    def test_hybrid_alignment_shifts_groq_chunk_times_to_global_timeline(self):
+        provider = SarvamProvider()
+        sarvam_words = [WordTimestamp(text="solar", start=41.0, end=41.4)]
+        groq_result = TranscriptionResult(
+            text="solar",
+            words=[WordTimestamp(text="solar", start=1.0, end=1.4)],
+            provider="groq",
+        )
+
+        with (
+            patch("app.services.transcription.sarvam.settings.TIMING_STRATEGY", "hybrid"),
+            patch("app.services.transcription.sarvam.get_media_duration", return_value=10.0),
+            patch("app.services.transcription.sarvam.GroqProvider") as groq_provider,
+        ):
+            groq_provider.return_value.transcribe = AsyncMock(return_value=groq_result)
+            words, quality = asyncio.run(
+                provider._hybrid_word_timings("chunk.wav", "English", sarvam_words, True, time_offset=40.0)
+            )
+
+        self.assertEqual(quality, "aligned")
+        self.assertEqual(words[0].start, 41.0)
+        self.assertEqual(words[0].end, 41.4)
 
     def test_cues_and_word_times_are_clamped_and_cues_have_minimum_duration(self):
         cues = clamp_cues_to_duration(

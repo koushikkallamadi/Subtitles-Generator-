@@ -106,7 +106,12 @@ function PremiumCaptionBlock({ style, text, words, activeWordIndex, revealedWord
     return paddedGlyphWidth(metrics, value, size);
   };
   const chunks = useMemo(() => chunkPremiumWords(tokenKey ? tokenKey.split('\u0000') : [], config, maxWidth, supportSize, measureText), [tokenKey, config, maxWidth, supportSize, fontsReady]);
-  const chunk = selectPremiumChunk(chunks, activeWordIndex);
+  const hasTimedWords = Boolean(words?.length);
+  // In timestamp gaps, keep the most recently spoken chunk. Falling back to
+  // chunk zero made the first/upcoming subtitle flash before its word began.
+  const visibleWordIndex = activeWordIndex >= 0 ? activeWordIndex : revealedWordIndex;
+  const chunk = selectPremiumChunk(chunks, visibleWordIndex);
+  if (hasTimedWords && activeWordIndex < 0 && revealedWordIndex < 0) return null;
   const chunkOffset = chunk.wordOffset;
   const chunkTokens = chunk.words;
   const emphasisIndex = chunk.emphasisIndex;
@@ -116,10 +121,11 @@ function PremiumCaptionBlock({ style, text, words, activeWordIndex, revealedWord
   const supportingWords = chunkTokens.map((word, index) => ({ word, index })).filter((item) => item.index !== emphasisIndex);
   const supportingText = supportingWords.map(({ word }) => transformPremiumWord(word, config)).join(' ');
   const frameRatio = Math.max(1, containerSize.height) / 1080;
-  const blockScale = Math.max(.55, Math.min(chunk.supportScale, chunk.emphasisScale));
-  const renderedSupportSize = supportSize * blockScale;
+  const renderedSupportSize = supportSize;
   const emphasisSize = supportSize * config.ratioScale;
-  const actualEmphasisSize = emphasisSize * blockScale;
+  // Keep the configured highlight height. Fit unusually wide words only on
+  // the horizontal axis so they stay inside the video's aspect frame.
+  const actualEmphasisSize = emphasisSize;
 
   const isVisible = (globalIndex: number) => !style.reveal.enabled || globalIndex <= revealedWordIndex;
   const shadow = config.dropShadow.enabled ? `${config.dropShadow.x * frameRatio}px ${config.dropShadow.y * frameRatio}px ${config.dropShadow.blur * frameRatio}px ${rgba(config.dropShadow.color, config.dropShadow.opacity)}` : 'none';
@@ -148,7 +154,7 @@ function PremiumCaptionBlock({ style, text, words, activeWordIndex, revealedWord
           return <span key={`${globalIndex}-${word}`} className={isVisible(globalIndex) ? '' : 'invisible'} style={{ color: karaokeActive ? config.karaokeFill : config.textColor, display: 'inline-block', whiteSpace: 'nowrap', wordBreak: 'normal', overflowWrap: 'normal', marginRight: index === supportingWords.length - 1 ? 0 : '.22em' }}>{tokenText}</span>;
       })}
     </div>}
-    {emphasisWord && isVisible(emphasisGlobalIndex) && <div className="premium-caption-emphasis" style={{ position: 'relative', width: 'max-content', maxWidth: 'none', whiteSpace: 'nowrap', wordBreak: 'normal', overflowWrap: 'normal', overflow: 'visible', isolation: 'isolate' }}>
+    {emphasisWord && isVisible(emphasisGlobalIndex) && <div className="premium-caption-emphasis" style={{ position: 'relative', width: 'max-content', maxWidth: 'none', whiteSpace: 'nowrap', wordBreak: 'normal', overflowWrap: 'normal', overflow: 'visible', isolation: 'isolate', transform: `scale(${chunk.emphasisScale}, ${chunk.emphasisHeightScale})`, transformOrigin: 'center center', marginTop: `${-(1 - chunk.emphasisHeightScale) * actualEmphasisSize * config.lineHeight / 2}px` }}>
       <span style={line2Style}>{emphasisText}<PremiumBigWordCanvas word={emphasisText} font={`${cssFontFamily(fontForText(config.fontFamily, emphasisText))}, "Noto Sans Telugu", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif`} fill={config.accentGradient.join('|')} size={actualEmphasisSize} weight={config.fontWeight.emphasis} frame={containerSize} glow={{ color: config.glowColor, opacity: config.glowExposure, radius: config.glowRadius }} sweep={{ enabled: config.lightSweep.enabled, position: config.lightSweep.position, intensity: config.lightSweep.intensity, width: config.lightSweep.width, angle: config.lightSweep.angle, topEdge: config.lightSweep.topEdge }} quality={config.quality} /></span>
     </div>}
     {void fontsReady}

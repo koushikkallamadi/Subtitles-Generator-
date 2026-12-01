@@ -205,29 +205,32 @@ def _premium_emphasis_index(texts: list[str], premium: dict[str, Any]) -> int:
     return len(texts) - 1
 
 
-def _premium_chunks(words: list[dict[str, Any]], premium: dict[str, Any], available_width: float, support_size: float, emphasis_size: float) -> list[tuple[list[dict[str, Any]], int, int, int]]:
+def _premium_chunks(words: list[dict[str, Any]], premium: dict[str, Any], available_width: float, support_size: float, emphasis_size: float) -> list[tuple[list[dict[str, Any]], int, int, int, int]]:
     maximum = max(1, min(4, int(_num(premium.get("wordsPerChunk", {}).get("max"), 4))))
-    chunks: list[tuple[list[dict[str, Any]], int, int, int]] = []
+    chunks: list[tuple[list[dict[str, Any]], int, int, int, int]] = []
     offset = 0
     while offset < len(words):
         remaining = len(words) - offset
-        selected: tuple[list[dict[str, Any]], int, int, int] | None = None
+        selected: tuple[list[dict[str, Any]], int, int, int, int] | None = None
         for size in range(min(maximum, remaining), 1, -1):
             candidate = words[offset:offset + size]
             texts = [str(word.get("text", "")) for word in candidate]
             emphasis = _premium_emphasis_index(texts, premium)
             support = [_premium_case(word, premium) for index, word in enumerate(texts) if index != emphasis]
             support_text = " ".join(support)
-            support_scale = _premium_fit_scale(support_text, support_size, available_width)
-            if _premium_estimated_width(support_text, support_size) * support_scale / 100 <= available_width:
+            # Keep supporting words at the configured size. If they do not fit,
+            # end this chunk so the next timed words render in the following one.
+            support_width = _premium_estimated_width(support_text, support_size) + (support_size if support_text else 0)
+            if support_width <= available_width:
                 emphasized = _premium_case(texts[emphasis], premium)
                 emphasis_scale = _premium_fit_scale(emphasized, emphasis_size, available_width)
-                selected = (candidate, emphasis, support_scale, emphasis_scale)
+                selected = (candidate, emphasis, 100, emphasis_scale, emphasis_scale)
                 break
         if selected is None:
             one_word = words[offset:offset + 1]
             text = _premium_case(str(one_word[0].get("text", "")), premium)
-            selected = (one_word, 0, 100, _premium_fit_scale(text, emphasis_size, available_width))
+            emphasis_scale = _premium_fit_scale(text, emphasis_size, available_width)
+            selected = (one_word, 0, 100, emphasis_scale, emphasis_scale)
         chunks.append(selected)
         offset += len(selected[0])
     return chunks
@@ -256,10 +259,7 @@ def _premium_fit_scale(text: str, font_size: float, available_width: float) -> i
     estimate = _premium_estimated_width(text, font_size) + font_size
     if estimate <= available_width or not estimate:
         return 100
-    scale = 100
-    while scale > 55 and estimate * scale / 100 > available_width:
-        scale -= 2
-    return max(55, scale)
+    return max(1, min(100, math.floor(available_width / estimate * 100)))
 
 
 def _premium_static_band_clip(center_x: float, center_y: float, band_width: float, font_size: float, angle: float) -> str:
@@ -283,9 +283,8 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
     premium = style.get("premium") or {}
     scale = max(1, min(4, _num(premium.get("quality"), 2)))
     play_width, play_height = round(width * scale), round(height * scale)
-    x = (50 + _num(premium.get("xOffset"), 0)) * play_width / 100
-    y_percent = max(_num(premium.get("verticalSafeZone", {}).get("top"), 8), min(100 - _num(premium.get("verticalSafeZone", {}).get("bottom"), 8), _num(premium.get("positionY"), 65) + _num(premium.get("yOffset"), 0)))
-    y = y_percent * play_height / 100
+    x_percent = 50 + _num(premium.get("xOffset"), 0)
+    requested_y_percent = _num(premium.get("positionY"), 65) + _num(premium.get("yOffset"), 0)
     size = play_height * _num(premium.get("fontSizeBase"), 5.5) / 100
     emphasis_size = size * _num(premium.get("ratioScale"), 1.8)
     support_weight = _num(premium.get("fontWeight", {}).get("support"), 600)
@@ -293,6 +292,10 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
     font = str(premium.get("fontFamily") or "Poppins").replace(",", " ")
     max_width = max(40, min(100, _num(premium.get("maxWidthPercent"), 88)))
     margin = round(play_width * (100 - max_width) / 200)
+    # Preserve the chosen type size while keeping the caption block's anchor
+    # inside the horizontal safe area.
+    horizontal_padding = play_width * max_width / 200
+    x = max(horizontal_padding, min(play_width - horizontal_padding, x_percent * play_width / 100))
     available_width = play_width * max_width / 100
     gradient = premium.get("accentGradient") if isinstance(premium.get("accentGradient"), list) and len(premium.get("accentGradient")) == 2 else ["#1F4BFF", "#3FA0FF"]
     accent = _hex_color(gradient[0] if premium.get("gradientEnabled") else premium.get("accentColor"), "#5638FF")
@@ -307,6 +310,11 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
     shadow_color = _hex_color(drop_shadow.get("color"), "#000000")
     shadow_opacity = max(0, min(100, _num(drop_shadow.get("opacity"), 60)))
     line_height = max(.5, min(2, _num(premium.get("lineHeight"), .95)))
+    # Treat positionY as the block center and reserve room for both lines.
+    # This changes placement only; the support and emphasis font sizes remain fixed.
+    vertical_padding = max(size / 2, (size + 3 * emphasis_size) * line_height / 4)
+    vertical_min = min(play_height / 2, vertical_padding + play_height * .01)
+    y = max(vertical_min, min(play_height - vertical_min, requested_y_percent * play_height / 100))
     in_ms = max(0, min(2000, _num(premium.get("inDuration"), 120)))
     out_ms = max(0, min(2000, _num(premium.get("outDuration"), 80)))
     align = "\\an5\\q2\\pos({:.0f},{:.0f})\\clip(0,0,{:.0f},{:.0f})".format(x, y, play_width, play_height)
@@ -329,7 +337,7 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
         for word in words:
             word["start"] = max(cue_start, _num(word.get("start"), cue_start - timing_offset) + timing_offset)
             word["end"] = min(cue_end, max(word["start"] + .01, _num(word.get("end"), word["start"] - timing_offset + .1) + timing_offset))
-        for chunk, emphasis, support_fit, emphasis_fit in _premium_chunks(words, premium, available_width, size, emphasis_size):
+        for chunk, emphasis, _support_fit, emphasis_fit, emphasis_height_fit in _premium_chunks(words, premium, available_width, size, emphasis_size):
             if not chunk:
                 continue
             chunk_start = max(cue_start, chunk[0]["start"])
@@ -340,11 +348,12 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
             emphasis_plain = _premium_case(texts[emphasis], premium)
             support_text = _escape(support_plain)
             emphasis_text = _escape(emphasis_plain)
-            initial_scale = 85 if in_ms else 100
-            support_x = max(1, round(support_fit * initial_scale / 100))
-            emphasis_x = max(1, round(emphasis_fit * initial_scale / 100))
-            support_fit_tags = f"\\fscx{support_x}" + (f"\\t(0,{round(in_ms)},\\fscx{support_fit})" if in_ms else f"\\fscx{support_fit}")
-            emphasis_fit_tags = f"\\fscx{emphasis_x}" + (f"\\t(0,{round(in_ms)},\\fscx{emphasis_fit})" if in_ms else f"\\fscx{emphasis_fit}")
+            # Keep support text steady. Only fit the emphasized word when it
+            # would otherwise exceed the available video-frame width.
+            support_fit_tags = ""
+            emphasis_x = max(1, round(emphasis_fit * (85 if in_ms else 100) / 100))
+            emphasis_y = max(1, round(emphasis_height_fit * (85 if in_ms else 100) / 100))
+            emphasis_fit_tags = f"\\fscx{emphasis_x}\\fscy{emphasis_y}" + (f"\\t(0,{round(in_ms)},\\fscx{emphasis_fit}\\fscy{emphasis_height_fit})" if in_ms else f"\\fscx{emphasis_fit}\\fscy{emphasis_height_fit}")
             support_font = _font_fallback(font, " ".join(support)) if support else font
             emphasis_font = _font_fallback(font, texts[emphasis])
             bold = "1" if emphasis_weight >= 700 else "0"
@@ -354,7 +363,8 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
             # ASS applies transform tags for the entrance while keeping both lines in normal flow.
             if in_ms:
                 common += f"\\fscx85\\fscy85\\alpha&HFF&\\t(0,{round(in_ms)},\\fscx100\\fscy100\\alpha&H00&)"
-            line2_y = y if not support_text else y + (support_size * line_height + big_size * line_height) / 4
+            rendered_big_size = big_size * emphasis_height_fit / 100
+            line2_y = y if not support_text else y + (support_size * line_height + rendered_big_size * line_height) / 4
             glow_common = f"\\an5\\q2\\pos({x:.0f},{line2_y:.0f})\\clip(0,0,{play_width},{play_height})\\fad({round(in_ms)},{round(out_ms)})"
             if in_ms:
                 glow_common += f"\\fscx85\\fscy85\\alpha&HFF&\\t(0,{round(in_ms)},\\fscx100\\fscy100\\alpha&H00&)"
@@ -387,7 +397,7 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
                 sweep_opacity = max(0, min(100, _num(sweep.get("intensity"), .3) * 100))
                 sweep_align = f"\\an5\\q2\\pos({x:.0f},{line2_y:.0f})\\clip(0,0,{play_width},{play_height})"
                 # This overlay stays fixed for the whole event; it has no fade or transform tags.
-                sweep_text = f"{{{sweep_align}{band_clip}\\fn{emphasis_font}\\fs{big_size:.2f}\\fscx{emphasis_fit}\\fsp{-big_size * scale * .02:.2f}\\b{bold}\\1c&H00FFFFFF\\1a&H{round(255 * (100 - sweep_opacity) / 100):02X}&\\bord0\\blur0\\shad0}}{emphasis_text}"
+                sweep_text = f"{{{sweep_align}{band_clip}\\fn{emphasis_font}\\fs{big_size:.2f}\\fscx{emphasis_fit}\\fscy{emphasis_height_fit}\\fsp{-big_size * scale * .02:.2f}\\b{bold}\\1c&H00FFFFFF\\1a&H{round(255 * (100 - sweep_opacity) / 100):02X}&\\bord0\\blur0\\shad0}}{emphasis_text}"
                 events.append(f"Dialogue: {int(_num(premium.get('zIndex', {}).get('fill'), 1)) + 1},{_time(chunk_start)},{_time(chunk_end)},Default,,{margin},{margin},0,,{sweep_text}")
                 edge_width = max(.5, play_width * 1.5 / 1080)
                 angle_radians = math.radians(sweep_angle)
@@ -395,7 +405,7 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
                 edge_x = band_center_x - math.sin(angle_radians) * edge_offset
                 edge_y = line2_y + math.cos(angle_radians) * edge_offset
                 edge_clip = _premium_static_band_clip(edge_x, edge_y, edge_width, big_size, sweep_angle + 90)
-                edge_text = f"{{{sweep_align}{edge_clip}\\fn{emphasis_font}\\fs{big_size:.2f}\\fscx{emphasis_fit}\\fsp{-big_size * scale * .02:.2f}\\b{bold}\\1c&H00FFFFFF\\1a&H99&\\bord0\\blur0\\shad0}}{emphasis_text}"
+                edge_text = f"{{{sweep_align}{edge_clip}\\fn{emphasis_font}\\fs{big_size:.2f}\\fscx{emphasis_fit}\\fscy{emphasis_height_fit}\\fsp{-big_size * scale * .02:.2f}\\b{bold}\\1c&H00FFFFFF\\1a&H99&\\bord0\\blur0\\shad0}}{emphasis_text}"
                 events.append(f"Dialogue: {int(_num(premium.get('zIndex', {}).get('fill'), 1)) + 2},{_time(chunk_start)},{_time(chunk_end)},Default,,{margin},{margin},0,,{edge_text}")
     return header + "\n".join(events) + "\n"
 

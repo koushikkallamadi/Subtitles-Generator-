@@ -1,10 +1,11 @@
-import { PointerEvent as ReactPointerEvent, RefObject, useEffect, useRef, useState } from 'react';
+import { PointerEvent as ReactPointerEvent, RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVideoStore } from '../../store/videoStore';
 import type { Cue } from '../../store/videoStore';
 import { positionToPixels } from '../../lib/captionStyle';
 import CaptionRenderer from './CaptionRenderer';
 
 type Bounds = { left: number; top: number; width: number; height: number };
+type CaptionExtents = { left: number; right: number; top: number; bottom: number };
 function frameBounds(video: HTMLVideoElement | null): Bounds | null {
   const parent = video?.parentElement;
   if (!video || !parent) return null;
@@ -24,6 +25,7 @@ export default function CaptionOverlay({ cue, currentTime, videoRef }: { cue?: C
   const timingOffset = useVideoStore((state) => state.timingOffset);
   const setStyle = useVideoStore((state) => state.setCaptionStyle);
   const [, setFrameRevision] = useState(0);
+  const [premiumExtents, setPremiumExtents] = useState<CaptionExtents>({ left: 0, right: 0, top: 0, bottom: 0 });
   const [displayCue, setDisplayCue] = useState(cue);
   const [isExiting, setIsExiting] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -53,6 +55,35 @@ export default function CaptionOverlay({ cue, currentTime, videoRef }: { cue?: C
     observer.observe(parent);
     return () => observer.disconnect();
   }, [videoRef]);
+  const renderedCue = displayCue || cue;
+  const timedWords = Boolean(renderedCue?.words?.length && renderedCue.words.length === renderedCue.text.split(/\s+/).filter(Boolean).length);
+  const adjustedTime = currentTime - timingOffset;
+  const activeWordIndex = timedWords ? renderedCue!.words!.findIndex((word) => adjustedTime >= word.start && adjustedTime < word.end) : -1;
+  const revealedWordIndex = timedWords ? renderedCue!.words!.reduce((latest, word, index) => word.start <= adjustedTime ? index : latest, -1) : -1;
+  useLayoutEffect(() => {
+    if (!premium.enabled || !bounds || !containerRef.current) return;
+    const block = containerRef.current.querySelector<HTMLElement>('.premium-caption-block');
+    if (!block) return;
+    // Measure the actual text lines, not the 88%-wide layout container, so
+    // positioning can keep the lettering inside the frame without resizing it.
+    const layers = Array.from(block.querySelectorAll<HTMLElement>('.premium-caption-support, .premium-caption-emphasis'));
+    if (!layers.length) return;
+    const rects = layers.map((layer) => layer.getBoundingClientRect());
+    const left = Math.min(...rects.map((rect) => rect.left));
+    const right = Math.max(...rects.map((rect) => rect.right));
+    const top = Math.min(...rects.map((rect) => rect.top));
+    const bottom = Math.max(...rects.map((rect) => rect.bottom));
+    const anchor = containerRef.current.getBoundingClientRect();
+    const centerX = anchor.left + anchor.width / 2;
+    const centerY = anchor.top + anchor.height / 2;
+    const next = {
+      left: Math.max(0, (centerX - left) / bounds.width * 100),
+      right: Math.max(0, (right - centerX) / bounds.width * 100),
+      top: Math.max(0, (centerY - top) / bounds.height * 100),
+      bottom: Math.max(0, (bottom - centerY) / bounds.height * 100),
+    };
+    setPremiumExtents((current) => Object.keys(next).some((key) => Math.abs(next[key as keyof CaptionExtents] - current[key as keyof CaptionExtents]) > 0.1) ? next : current);
+  }, [premium.enabled, bounds?.left, bounds?.top, bounds?.width, bounds?.height, cueKey, displayedCueKey, activeWordIndex, style, videoRef]);
   useEffect(() => {
     if (!cue || !bounds || !containerRef.current || premium.enabled) return;
     const box = containerRef.current.getBoundingClientRect();
@@ -63,15 +94,11 @@ export default function CaptionOverlay({ cue, currentTime, videoRef }: { cue?: C
     if (Math.abs(x - style.position.x) > .01 || Math.abs(y - style.position.y) > .01) setStyle({ position: { x, y } });
   }, [cue, bounds?.width, bounds?.height, style.position.x, style.position.y, style.scale, setStyle, premium.enabled]);
   if ((!displayCue && !cue) || !bounds) return null;
-  const renderedCue = displayCue || cue;
   if (!renderedCue) return null;
-  const timedWords = renderedCue.words?.length === renderedCue.text.split(/\s+/).filter(Boolean).length;
-  const adjustedTime = currentTime - timingOffset;
-  const activeWordIndex = timedWords ? renderedCue.words!.findIndex((word) => adjustedTime >= word.start && adjustedTime < word.end) : -1;
-  const revealedWordIndex = timedWords ? renderedCue.words!.reduce((latest, word, index) => word.start <= adjustedTime ? index : latest, -1) : -1;
   const renderPosition = premium.enabled ? {
-    x: Math.max(premium.verticalSafeZone.left, Math.min(100 - premium.verticalSafeZone.right, 50 + premium.xOffset)),
-    y: Math.max(premium.verticalSafeZone.top, Math.min(100 - premium.verticalSafeZone.bottom, premium.positionY + premium.yOffset)),
+    // Clamp position only; font sizes and the highlight ratio stay untouched.
+    x: Math.max(premium.verticalSafeZone.left, 1 + premiumExtents.left, Math.min(100 - premium.verticalSafeZone.right, 99 - premiumExtents.right, 50 + premium.xOffset)),
+    y: Math.max(premium.verticalSafeZone.top, 1 + premiumExtents.top, Math.min(100 - premium.verticalSafeZone.bottom, 99 - premiumExtents.bottom, premium.positionY + premium.yOffset)),
   } : style.position;
   const position = positionToPixels(renderPosition, bounds);
   const begin = (event: ReactPointerEvent<HTMLElement>, mode: 'drag' | 'resize') => {
@@ -86,10 +113,10 @@ export default function CaptionOverlay({ cue, currentTime, videoRef }: { cue?: C
       const box = containerRef.current?.getBoundingClientRect();
       const halfWidth = (box?.width || 0) / 2 / bounds.width * 100;
       const boxHeight = (box?.height || 0) / bounds.height * 100;
-      const marginLeft = premium.enabled ? premium.verticalSafeZone.left : halfWidth;
-      const marginRight = premium.enabled ? premium.verticalSafeZone.right : halfWidth;
-      const marginTop = premium.enabled ? premium.verticalSafeZone.top : boxHeight;
-      const marginBottom = premium.enabled ? premium.verticalSafeZone.bottom : 0;
+      const marginLeft = premium.enabled ? Math.max(premium.verticalSafeZone.left, 1 + premiumExtents.left) : halfWidth;
+      const marginRight = premium.enabled ? Math.max(premium.verticalSafeZone.right, 1 + premiumExtents.right) : halfWidth;
+      const marginTop = premium.enabled ? Math.max(premium.verticalSafeZone.top, 1 + premiumExtents.top) : boxHeight;
+      const marginBottom = premium.enabled ? Math.max(premium.verticalSafeZone.bottom, 1 + premiumExtents.bottom) : 0;
       const x = Math.max(marginLeft, Math.min(100 - marginRight, start.startX + (event.clientX - start.x) / bounds.width * 100));
       const y = Math.max(marginTop, Math.min(100 - marginBottom, start.startY + (event.clientY - start.y) / bounds.height * 100));
       if (premium.enabled) setStyle({ premium: { xOffset: x - 50, yOffset: y - premium.positionY } });

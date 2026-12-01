@@ -6,6 +6,7 @@ export type PremiumChunk = {
   emphasisIndex: number;
   supportScale: number;
   emphasisScale: number;
+  emphasisHeightScale: number;
 };
 export type PremiumMeasure = (text: string, fontSize: number, fontWeight: number) => number;
 
@@ -40,13 +41,10 @@ export function transformPremiumWord(word: string, config: PremiumCaptionConfig)
   return word;
 }
 
-/** Shrink in two-percent increments, stopping at 55%; callers clip only after that limit. */
+/** Keep the configured size unless a word exceeds the safe frame width. */
 export function shrinkPremiumTextScale(measuredWidth: number, availableWidth: number): number {
   if (!Number.isFinite(measuredWidth) || measuredWidth <= 0 || !Number.isFinite(availableWidth) || availableWidth <= 0) return 1;
-  for (let scale = 1; scale >= .55; scale = Math.round((scale - .02) * 100) / 100) {
-    if (measuredWidth * scale <= availableWidth) return scale;
-  }
-  return .55;
+  return Math.min(1, availableWidth / measuredWidth);
 }
 
 /**
@@ -76,16 +74,19 @@ export function chunkPremiumWords(
         .map((word) => transformPremiumWord(word, config))
         .join(' ');
       const supportWidth = measureText(supportText, supportFontSize, config.fontWeight.support);
-      const supportScale = shrinkPremiumTextScale(supportWidth, availableWidth);
-      if (supportWidth * supportScale <= availableWidth + .01) {
+      // Supporting words stay at their configured size. If they do not fit,
+      // use a smaller timed chunk so the remaining words appear next in sync.
+      if (supportWidth <= availableWidth + .01) {
         const emphasis = transformPremiumWord(candidate[emphasisIndex], config);
         const emphasisWidth = measureText(emphasis, supportFontSize * config.ratioScale, config.fontWeight.emphasis);
+        const emphasisScale = shrinkPremiumTextScale(emphasisWidth, availableWidth);
         selected = {
           words: candidate,
           wordOffset: offset,
           emphasisIndex,
-          supportScale,
-          emphasisScale: shrinkPremiumTextScale(emphasisWidth, availableWidth),
+          supportScale: 1,
+          emphasisScale,
+          emphasisHeightScale: emphasisScale,
         };
         break;
       }
@@ -93,9 +94,11 @@ export function chunkPremiumWords(
     if (!selected) {
       const word = words[offset];
       const emphasisWidth = measureText(transformPremiumWord(word, config), supportFontSize * config.ratioScale, config.fontWeight.emphasis);
+      const emphasisScale = shrinkPremiumTextScale(emphasisWidth, availableWidth);
       selected = {
         words: [word], wordOffset: offset, emphasisIndex: 0, supportScale: 1,
-        emphasisScale: shrinkPremiumTextScale(emphasisWidth, availableWidth),
+        emphasisScale,
+        emphasisHeightScale: emphasisScale,
       };
     }
     chunks.push(selected);
@@ -105,6 +108,6 @@ export function chunkPremiumWords(
 }
 
 export function selectPremiumChunk(chunks: PremiumChunk[], activeWordIndex: number): PremiumChunk {
-  if (!chunks.length) return { words: [], wordOffset: 0, emphasisIndex: -1, supportScale: 1, emphasisScale: 1 };
+  if (!chunks.length) return { words: [], wordOffset: 0, emphasisIndex: -1, supportScale: 1, emphasisScale: 1, emphasisHeightScale: 1 };
   return chunks.find((chunk) => activeWordIndex >= chunk.wordOffset && activeWordIndex < chunk.wordOffset + chunk.words.length) || chunks[0];
 }

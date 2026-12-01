@@ -73,6 +73,7 @@ class SarvamProvider(BaseTranscriptionProvider):
 
     async def _hybrid_word_timings(
         self, audio_path: str, language: Optional[str], words: List[WordTimestamp], estimated: bool,
+        time_offset: float = 0.0,
     ) -> Tuple[List[WordTimestamp], str]:
         if not estimated:
             return words, "aligned"
@@ -81,7 +82,19 @@ class SarvamProvider(BaseTranscriptionProvider):
         try:
             whisper_language = (language or "").split("-", 1)[0]
             whisper = await GroqProvider().transcribe(audio_path, language=whisper_language, style="native")
-            merged, match_ratio = merge_whisper_timings(words, whisper.words)
+            # Groq timestamps are relative to this chunk file, while Sarvam's
+            # timestamps have already been shifted to the full audio timeline.
+            # Put both providers on the same timeline before merging them.
+            whisper_words = [
+                WordTimestamp(
+                    text=word.text,
+                    start=word.start + time_offset,
+                    end=word.end + time_offset,
+                    confidence=word.confidence,
+                )
+                for word in whisper.words
+            ]
+            merged, match_ratio = merge_whisper_timings(words, whisper_words)
             audio_seconds = get_media_duration(audio_path)
             logger.info(
                 "Timing hybrid usage: Groq Whisper processed %.3f audio seconds; matched %.1f%% of Sarvam words",
@@ -251,8 +264,13 @@ class SarvamProvider(BaseTranscriptionProvider):
         elif raw_words and isinstance(raw_words, list) and len(raw_words) > 0 and isinstance(raw_words[0], dict):
             for item in raw_words:
                 w_text = item.get("word") or item.get("text", "")
-                w_start = float(item.get("start_time", item.get("start", 0.0))) + time_offset
-                w_end = float(item.get("end_time", item.get("end", w_start + 0.3))) + time_offset
+                # Provider timestamps are chunk-relative. Build the fallback
+                # end from the local start before applying the chunk offset.
+                local_start = float(item.get("start_time", item.get("start", 0.0)))
+                local_end_value = item.get("end_time", item.get("end"))
+                local_end = float(local_end_value) if local_end_value is not None else local_start + 0.3
+                w_start = local_start + time_offset
+                w_end = local_end + time_offset
                 if w_text.strip():
                     words.append(
                         WordTimestamp(text=w_text.strip(), start=round(w_start, 3), end=round(w_end, 3))
@@ -331,7 +349,7 @@ class SarvamProvider(BaseTranscriptionProvider):
             speech_regions,
         )
         words, timing_quality = await self._hybrid_word_timings(
-            chunk_path, language_code, words, timestamps_estimated,
+            chunk_path, language_code, words, timestamps_estimated, time_offset,
         )
 
         chunk_segments = [
