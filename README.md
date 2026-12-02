@@ -66,7 +66,7 @@ npm run lint
 Run backend tests from `backend/`:
 
 ```powershell
-.venv\Scripts\python -m pytest
+.venv\Scripts\python -m unittest discover -s tests
 ```
 
 ## Configuration and secrets
