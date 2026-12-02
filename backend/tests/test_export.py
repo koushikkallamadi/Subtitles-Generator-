@@ -128,5 +128,60 @@ class PremiumExportTests(unittest.TestCase):
         self.assertNotIn("chepinchukond\\Ni", ass)
 
 
+class HormoziExportTests(unittest.TestCase):
+    def test_word_highlight_tracks_timestamps_and_uses_pop_animation(self):
+        style = {
+            "fontFamily": "Montserrat",
+            "scale": 100,
+            "position": {"x": 50, "y": 63},
+            "stroke": {"enabled": True, "widthPx": 6, "color": "#000000"},
+            "hormozi": {"enabled": True, "highlightColor": "#00FF66"},
+        }
+        cue = {
+            "start": 0,
+            "end": 1.5,
+            "text": "my new idea",
+            "words": [
+                {"text": "my", "start": 0, "end": .4},
+                {"text": "new", "start": .4, "end": .9},
+                {"text": "idea", "start": .9, "end": 1.5},
+            ],
+        }
+
+        ass = export.build_ass([cue], style, 1080, 1920)
+        events = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+
+        self.assertEqual(len(events), 3)
+        self.assertIn("Montserrat", ass)
+        self.assertIn("MY", events[0])
+        self.assertIn("NEW", events[1])
+        self.assertIn("IDEA", events[2])
+        self.assertIn("&H0066FF00", events[1])
+        self.assertIn(r"\fscx85.0\fscy85\t(0,70", events[0])
+        self.assertIn(r"\pos(540,1210)", ass)
+
+    def test_word_times_are_distributed_when_provider_timestamps_are_missing(self):
+        style = {"hormozi": {"enabled": True}}
+        cue = {"start": 1, "end": 3, "text": "hello there"}
+
+        ass = export.build_ass([cue], style, 1080, 1920)
+        events = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+
+        self.assertEqual(len(events), 2)
+        self.assertIn("0:00:01.00,0:00:02.00", events[0])
+        self.assertIn("0:00:02.00,0:00:03.00", events[1])
+
+    def test_telugu_and_hindi_words_select_script_fallback_fonts(self):
+        style = {"hormozi": {"enabled": True}}
+        cue = {"start": 0, "end": 2, "text": "తెలుగు हिंदी", "words": [
+            {"text": "తెలుగు", "start": 0, "end": 1},
+            {"text": "हिंदी", "start": 1, "end": 2},
+        ]}
+
+        ass = export.build_ass([cue], style, 1080, 1920)
+
+        self.assertIn(r"\fnNoto Sans Telugu", ass)
+        self.assertIn(r"\fnNoto Sans Devanagari", ass)
+
 if __name__ == "__main__":
     unittest.main()

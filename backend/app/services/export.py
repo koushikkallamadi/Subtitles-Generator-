@@ -179,6 +179,115 @@ def _font_size(style: dict[str, Any], height: int) -> float:
     return max(1, height * .045 * max(40, min(250, _num(style.get("scale"), 100))) / 100)
 
 
+def _hormozi_width_em(text: str) -> float:
+    width = 0.0
+    for character in text:
+        if character.isspace():
+            width += .3
+        elif character in "ilI1.,:;'!|":
+            width += .3
+        elif character in "MW@%":
+            width += .9
+        elif re.search(r"[\u0c00-\u0c7f\u0900-\u097f\u0b80-\u0bff]", character):
+            width += .95
+        else:
+            width += .62
+    return width
+
+
+def _hormozi_chunks(words: list[dict[str, Any]], max_width_em: float) -> list[list[dict[str, Any]]]:
+    chunks: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    current_width = 0.0
+    text_length = 0
+    for word in words:
+        token = str(word.get("text", ""))
+        proposed_width = current_width + (.3 if current else 0) + _hormozi_width_em(token.upper())
+        proposed_length = text_length + (1 if current else 0) + len(token)
+        has_long_pause = bool(current and _num(word.get("start"), 0) - _num(current[-1].get("end"), 0) > .55)
+        if current and (word.get("_chunk_break_before") or has_long_pause or len(current) >= 3 or proposed_length > 18 or proposed_width > max_width_em):
+            chunks.append(current)
+            current, current_width, text_length = [], 0.0, 0
+        current_width += (.3 if current else 0) + _hormozi_width_em(token.upper())
+        text_length += (1 if current else 0) + len(token)
+        current.append(word)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _hormozi_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, height: int, timing_offset: float) -> str:
+    config = style.get("hormozi") or {}
+    position = style.get("position") or {}
+    x = max(8, min(92, _num(position.get("x"), 50))) * width / 100
+    y = max(8, min(92, _num(position.get("y"), 63))) * height / 100
+    size = max(1, height * .055 * max(40, min(250, _num(style.get("scale"), 100))) / 100)
+    max_width_em = width * .88 / size
+    outline_settings = style.get("stroke") or {}
+    outline = (max(0, _num(outline_settings.get("widthPx"), 6)) * height / 1080) if outline_settings.get("enabled", True) else 0
+    shadow = 2.5 * height / 1080
+    highlight = _hex_color(config.get("highlightColor"), "#FFE600")
+    text_color = _hex_color(style.get("textColor"), "#FFFFFF")
+    highlight_enabled = bool((style.get("highlight") or {}).get("enabled", True))
+    header = (
+        "[Script Info]\nScriptType: v4.00+\n"
+        f"PlayResX: {width}\nPlayResY: {height}\nScaledBorderAndShadow: yes\nWrapStyle: 2\n\n"
+        "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,Montserrat,{size:.2f},{ass_color(text_color)},{ass_color(text_color)},&H00000000,&H66000000,-1,0,1,{outline:.2f},{shadow:.2f},5,0,0,0,1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    events: list[str] = []
+    all_words: list[dict[str, Any]] = []
+    for cue in cues:
+        cue_start = max(0, _num(cue.get("start"), 0) + timing_offset)
+        cue_end = max(cue_start + .1, _num(cue.get("end"), _num(cue.get("start"), 0) + .1) + timing_offset)
+        raw_words = cue.get("words_json") or cue.get("words") or []
+        words = [dict(word) for word in raw_words if isinstance(word, dict) and str(word.get("text", "")).strip()] if isinstance(raw_words, list) else []
+        if not words:
+            tokens = [token for token in re.split(r"\s+", str(cue.get("text") or "").strip()) if token]
+            words = [{"text": token, "start": cue_start - timing_offset + (cue_end - cue_start) * i / len(tokens), "end": cue_start - timing_offset + (cue_end - cue_start) * (i + 1) / len(tokens)} for i, token in enumerate(tokens)] if tokens else []
+        normalized: list[dict[str, Any]] = []
+        span = max(.1, cue_end - cue_start)
+        for index, word in enumerate(words):
+            fallback_start = cue_start - timing_offset + span * index / max(1, len(words))
+            fallback_end = cue_start - timing_offset + span * (index + 1) / max(1, len(words))
+            word_start = max(cue_start, min(cue_end, _num(word.get("start"), fallback_start) + timing_offset))
+            word_end = max(word_start + .03, min(cue_end, _num(word.get("end"), fallback_end) + timing_offset))
+            normalized.append({"text": str(word.get("text", "")), "start": word_start, "end": min(cue_end, word_end), "_chunk_break_before": index == 0 and len(words) > 1})
+        all_words.extend(normalized)
+    for chunk in _hormozi_chunks(all_words, max_width_em):
+        for active_index, active in enumerate(chunk):
+            event_start = max(0, active["start"])
+            next_start = chunk[active_index + 1]["start"] if active_index + 1 < len(chunk) else active["end"]
+            active_end = min(active["end"], next_start)
+            event_end = max(event_start + .03, active_end)
+            if event_start >= event_end:
+                continue
+            pieces: list[str] = []
+            for index, word in enumerate(chunk):
+                word_text = str(word["text"]).upper()
+                color = highlight if highlight_enabled and index == active_index else text_color
+                fallback_font = _font_fallback("Montserrat", word_text)
+                pieces.append(f"{{\\fn{fallback_font}\\b1\\1c{ass_color(color)}\\3c&H000000&\\bord{outline:.2f}\\shad{shadow:.2f}\\4c&H000000&\\4a&H66&}}{_escape(word_text)}")
+            joined_text = " ".join(str(word["text"]).upper() for word in chunk)
+            fit_scale = min(100, max_width_em / max(.1, _hormozi_width_em(joined_text)) * 100)
+            if active_index == 0:
+                pop_tags = f"\\fscx{fit_scale * .85:.1f}\\fscy85\\t(0,70,\\fscx{fit_scale * 1.05:.1f}\\fscy105)\\t(70,120,\\fscx{fit_scale:.1f}\\fscy100)"
+                parts = f"{{\\an5\\pos({x:.0f},{y:.0f}){pop_tags}}}" + " ".join(pieces)
+            else:
+                parts = f"{{\\an5\\pos({x:.0f},{y:.0f})\\fscx{fit_scale:.1f}\\fscy100}}" + " ".join(pieces)
+            events.append(f"Dialogue: 0,{_time(event_start)},{_time(event_end)},Default,,0,0,0,,{parts}")
+            if active_index + 1 < len(chunk) and next_start > active["end"]:
+                neutral_pieces = []
+                for word in chunk:
+                    word_text = str(word["text"]).upper()
+                    fallback_font = _font_fallback("Montserrat", word_text)
+                    neutral_pieces.append(f"{{\\fn{fallback_font}\\b1\\1c{ass_color(text_color)}\\3c&H000000&\\bord{outline:.2f}\\shad{shadow:.2f}\\4c&H000000&\\4a&H66&}}{_escape(word_text)}")
+                neutral_parts = f"{{\\an5\\pos({x:.0f},{y:.0f})\\fscx{fit_scale:.1f}\\fscy100}}" + " ".join(neutral_pieces)
+                events.append(f"Dialogue: 0,{_time(active['end'])},{_time(next_start)},Default,,0,0,0,,{neutral_parts}")
+    return header + "\n".join(events) + "\n"
+
+
 def _premium_case(word: str, premium: dict[str, Any]) -> str:
     # Match the browser renderer: casing is for Latin-script tokens only.
     if not re.fullmatch(r"[A-Za-z\u00C0-\u024F0-9\s.,!?;:'\"()[\]{}\-_/&+%#$@]+", word):
@@ -284,7 +393,7 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
     scale = max(1, min(4, _num(premium.get("quality"), 2)))
     play_width, play_height = round(width * scale), round(height * scale)
     x_percent = 50 + _num(premium.get("xOffset"), 0)
-    requested_y_percent = _num(premium.get("positionY"), 65) + _num(premium.get("yOffset"), 0)
+    requested_y_percent = _num(premium.get("positionY"), 80) + _num(premium.get("yOffset"), 0)
     size = play_height * _num(premium.get("fontSizeBase"), 5.5) / 100
     emphasis_size = size * _num(premium.get("ratioScale"), 1.8)
     support_weight = _num(premium.get("fontWeight", {}).get("support"), 600)
@@ -411,6 +520,8 @@ def _premium_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, 
 
 
 def build_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, height: int, timing_offset: float = 0) -> str:
+    if (style.get("hormozi") or {}).get("enabled"):
+        return _hormozi_ass(cues, style, width, height, timing_offset)
     if (style.get("premium") or {}).get("enabled"):
         return _premium_ass(cues, style, width, height, timing_offset)
     position = style.get("position") or {}

@@ -223,7 +223,7 @@ useEffect(() => {
                 className="h-full w-full object-contain"
               />
 
-              <CaptionOverlay cue={activeCue} currentTime={currentTime} videoRef={videoRef} />
+              <CaptionOverlay cue={activeCue} cues={cues} currentTime={currentTime} videoRef={videoRef} />
             </div>
           </div>
 

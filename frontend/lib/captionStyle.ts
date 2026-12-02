@@ -51,7 +51,7 @@ export const DEFAULT_PREMIUM_CONFIG: PremiumCaptionConfig = {
   easing: 'easeOutBack', fontFamily: 'Poppins', fontWeight: { support: 600, emphasis: 800 },
   glowColor: '#4F5BFF', glowBlur: [23.04, 57.6, 124.8], glowIntensity: .6, highlightMode: 'word',
   inDuration: 120, justify: 'center', karaokeFill: '#9EACFF', lineHeight: .95, linesPerChunk: 2,
-  maxWidthPercent: 88, neonLayers: 4, outDuration: 80, positionY: 67, quality: 2, ratioScale: 2.05,
+  maxWidthPercent: 88, neonLayers: 4, outDuration: 80, positionY: 80, quality: 2, ratioScale: 2.05,
   fontSizeBase: 5.5, strokeWidth: 0, textColor: '#FFFFFF', uppercaseOverride: [],
   verticalSafeZone: { top: 8, bottom: 8, left: 8, right: 8 }, wordsPerChunk: { min: 2, max: 4 },
   xOffset: 0, yOffset: 0, zIndex: { glow: 0, fill: 1, support: 2 }, emphasisStrategy: 'last', emphasisWord: '',
@@ -70,13 +70,14 @@ export type CaptionStyle = {
   highlight: { enabled: boolean; textColor: string; boxColor: string; boxOpacity: number; boxRadius: number };
   wordEmphasis: { enabled: boolean; scale: number; letterSpacingEm: number; textColor: string; glowColor: string; glowBlurPx: number; strokeColor: string; strokeWidthPx: number };
   premium: PremiumCaptionConfig;
+  hormozi: { enabled: boolean; highlightColor: string };
   reveal: { enabled: boolean };
   animation: CaptionAnimation;
   stroke: { enabled: boolean; widthPx: number; color: string };
   background: { enabled: boolean; color: string; opacity: number; paddingPx: number; radius: number };
 };
 
-export type CaptionStylePatch = Partial<Omit<CaptionStyle, 'position' | 'highlight' | 'wordEmphasis' | 'premium' | 'reveal' | 'stroke' | 'background'>> & {
+export type CaptionStylePatch = Partial<Omit<CaptionStyle, 'position' | 'highlight' | 'wordEmphasis' | 'premium' | 'hormozi' | 'reveal' | 'stroke' | 'background'>> & {
   position?: Partial<CaptionStyle['position']>;
   highlight?: Partial<CaptionStyle['highlight']>;
   wordEmphasis?: Partial<CaptionStyle['wordEmphasis']>;
@@ -88,6 +89,7 @@ export type CaptionStylePatch = Partial<Omit<CaptionStyle, 'position' | 'highlig
     wordsPerChunk?: Partial<PremiumCaptionConfig['wordsPerChunk']>;
     zIndex?: Partial<PremiumCaptionConfig['zIndex']>;
   };
+  hormozi?: Partial<CaptionStyle['hormozi']>;
   reveal?: Partial<CaptionStyle['reveal']>;
   stroke?: Partial<CaptionStyle['stroke']>;
   background?: Partial<CaptionStyle['background']>;
@@ -100,6 +102,7 @@ export const DEFAULT_STYLE: CaptionStyle = {
   highlight: { enabled: true, textColor: '#171717', boxColor: '#f5d95d', boxOpacity: 100, boxRadius: 3 },
   wordEmphasis: { enabled: false, scale: 1.3, letterSpacingEm: 0.01, textColor: '#765CFF', glowColor: '#765CFF', glowBlurPx: 14, strokeColor: '#B9ADFF', strokeWidthPx: 0.5 },
   premium: DEFAULT_PREMIUM_CONFIG,
+  hormozi: { enabled: false, highlightColor: '#FFE600' },
   reveal: { enabled: false }, animation: 'none',
   stroke: { enabled: false, widthPx: 3, color: '#111111' },
   background: { enabled: false, color: '#111111', opacity: 75, paddingPx: 10, radius: 10 },
@@ -123,6 +126,7 @@ export function validateCaptionStyle(input: unknown): CaptionStyle {
   const stroke = old ? { enabled: value.stroke, widthPx: value.strokeWidth, color: value.strokeColor } : value.stroke || {};
   const background = old ? { enabled: value.background, color: value.backgroundColor, opacity: value.backgroundOpacity, paddingPx: value.backgroundPadding, radius: value.backgroundRadius } : value.background || {};
   const premium = { ...DEFAULT_PREMIUM_CONFIG, ...(value.premium || {}) };
+  const hormozi = value.hormozi || {};
   const premiumDropShadow = { ...DEFAULT_PREMIUM_CONFIG.dropShadow, ...(value.premium?.dropShadow || {}) };
   const premiumFontWeight = { ...DEFAULT_PREMIUM_CONFIG.fontWeight, ...(value.premium?.fontWeight || {}) };
   const premiumSafeZone = { ...DEFAULT_PREMIUM_CONFIG.verticalSafeZone, ...(value.premium?.verticalSafeZone || {}) };
@@ -227,6 +231,12 @@ export function validateCaptionStyle(input: unknown): CaptionStyle {
       emphasisStrategy: choice(premium.emphasisStrategy, ['last', 'longest', 'custom'] as const, DEFAULT_PREMIUM_CONFIG.emphasisStrategy),
       emphasisWord: typeof premium.emphasisWord === 'string' ? premium.emphasisWord.slice(0, 80) : '',
     },
+    hormozi: {
+      enabled: bool(hormozi.enabled, DEFAULT_STYLE.hormozi.enabled),
+      highlightColor: ['#FFE600', '#00FF66', '#FF9500'].includes(String(hormozi.highlightColor).toUpperCase())
+        ? String(hormozi.highlightColor).toUpperCase()
+        : DEFAULT_STYLE.hormozi.highlightColor,
+    },
     reveal: { enabled: bool(old ? value.reveal : value.reveal?.enabled, DEFAULT_STYLE.reveal.enabled) }, animation: candidate,
     stroke: { enabled: bool(stroke.enabled, DEFAULT_STYLE.stroke.enabled), widthPx: clamp(stroke.widthPx, 0, 12, DEFAULT_STYLE.stroke.widthPx), color: color(stroke.color, DEFAULT_STYLE.stroke.color) },
     background: {
@@ -241,6 +251,7 @@ export function mergeCaptionStyle(current: CaptionStyle, patch: CaptionStylePatc
   return validateCaptionStyle({ ...current, ...patch,
     position: { ...current.position, ...patch.position }, highlight: { ...current.highlight, ...patch.highlight }, wordEmphasis: { ...current.wordEmphasis, ...patch.wordEmphasis },
     premium: { ...current.premium, ...patch.premium, lightSweep: { ...current.premium.lightSweep, ...patch.premium?.lightSweep }, dropShadow: { ...current.premium.dropShadow, ...patch.premium?.dropShadow }, fontWeight: { ...current.premium.fontWeight, ...patch.premium?.fontWeight }, verticalSafeZone: { ...current.premium.verticalSafeZone, ...patch.premium?.verticalSafeZone }, wordsPerChunk: { ...current.premium.wordsPerChunk, ...patch.premium?.wordsPerChunk }, zIndex: { ...current.premium.zIndex, ...patch.premium?.zIndex } },
+    hormozi: { ...current.hormozi, ...patch.hormozi },
     reveal: { ...current.reveal, ...patch.reveal }, stroke: { ...current.stroke, ...patch.stroke }, background: { ...current.background, ...patch.background },
   });
 }

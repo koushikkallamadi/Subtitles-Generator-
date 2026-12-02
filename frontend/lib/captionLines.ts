@@ -32,16 +32,31 @@ export function breakCaptionLines(
   };
   search(0, []);
   if (!candidates.length) {
-    // Preserve every word within limits when a pathological cue cannot satisfy
-    // the orphan rule or the width estimate; merge the tail into its previous line.
+    // Keep each fallback line inside the frame. The old fallback grouped only
+    // by word count and could put an entire long cue on one overflowing line.
     const fallback: string[][] = [];
-    for (let i = 0; i < words.length; i += wordLimit) fallback.push(words.slice(i, i + wordLimit));
-    if (fallback.length > lineLimit) {
-      const head = fallback.slice(0, lineLimit - 1);
-      head.push(fallback.slice(lineLimit - 1).flat());
-      return head;
+    let line: string[] = [];
+    for (const word of words) {
+      const nextLine = [...line, word];
+      if (line.length && (line.length >= wordLimit || measure(nextLine) > width)) {
+        fallback.push(line);
+        line = [word];
+      } else {
+        line = nextLine;
+      }
     }
-    if (fallback.length > 1 && isOrphan(fallback[fallback.length - 1])) fallback[fallback.length - 2].push(...fallback.pop()!);
+    if (line.length) fallback.push(line);
+
+    // The configured line count is a target; an extra safe line is preferable
+    // to letting text escape the video frame when no valid layout fits.
+    if (fallback.length > 1 && isOrphan(fallback[fallback.length - 1])) {
+      const previous = fallback[fallback.length - 2];
+      const combined = [...previous, ...fallback[fallback.length - 1]];
+      if (combined.length <= wordLimit && measure(combined) <= width) {
+        fallback[fallback.length - 2] = combined;
+        fallback.pop();
+      }
+    }
     return fallback;
   }
   const target = candidates.reduce((best, lines) => Math.min(best, lines.reduce((sum, line) => sum + measure(line), 0) / lines.length), Infinity);

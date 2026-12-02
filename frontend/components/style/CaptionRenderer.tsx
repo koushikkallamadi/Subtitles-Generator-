@@ -3,10 +3,36 @@ import { cssFontFamily, fontForText, scaleToFontPixels, strokeToPixels } from '.
 import type { CaptionStyle, PremiumCaptionConfig, WordTimestamp } from '../../lib/captionStyle';
 import { breakCaptionLines } from '../../lib/captionLines';
 import { chunkPremiumWords, paddedGlyphWidth, selectPremiumChunk, transformPremiumWord } from '../../lib/premiumCaptions';
+import { chunkHormoziWords } from '../../lib/hormoziCaptions';
 import { useVideoStore } from '../../store/videoStore';
 
 export type CaptionFrame = { width: number; height: number };
 type Props = { style: CaptionStyle; text: string; words?: WordTimestamp[]; activeWordIndex?: number; revealedWordIndex?: number; containerSize: CaptionFrame; className?: string };
+
+function HormoziCaptionBlock({ style, text, words, activeWordIndex, revealedWordIndex, containerSize, className }: Props) {
+  const tokens = words?.length ? words : text.split(/\s+/).filter(Boolean).map((word, index) => ({ text: word, start: index, end: index + 1 }));
+  const fontSize = containerSize.height * 0.055 * style.scale / 100;
+  const chunks = chunkHormoziWords(tokens, containerSize.width * 0.88 / Math.max(1, fontSize));
+  const selectedIndex = (activeWordIndex ?? -1) >= 0 ? activeWordIndex! : (revealedWordIndex ?? -1);
+  if (words?.length && selectedIndex < 0) return null;
+  const safeSelectedIndex = Math.max(0, selectedIndex);
+  const chunkIndex = chunks.findIndex((chunk) => safeSelectedIndex >= chunk.startIndex && safeSelectedIndex < chunk.startIndex + chunk.words.length);
+  const chunk = chunks[Math.max(0, chunkIndex)];
+  if (!chunk) return null;
+  if (activeWordIndex < 0 && safeSelectedIndex >= chunk.startIndex + chunk.words.length - 1) return null;
+  const localActiveIndex = activeWordIndex >= 0
+    ? Math.max(0, Math.min(chunk.words.length - 1, safeSelectedIndex - chunk.startIndex))
+    : -1;
+  const widthScale = Math.min(1, containerSize.width * 0.88 / Math.max(1, chunk.estimatedWidthEm * fontSize));
+  const strokeWidth = style.stroke.enabled ? style.stroke.widthPx * containerSize.height / 1080 : 0;
+  const shadowY = 2.5 * containerSize.height / 1080;
+  const shadowBlur = 1.5 * containerSize.height / 1080;
+  return <div key={`hormozi-${chunk.startIndex}`} className={`hormozi-caption ${className || ''}`} style={{ width: '88%', maxWidth: '88%', display: 'flex', justifyContent: 'center', alignItems: 'center', whiteSpace: 'nowrap', overflow: 'visible', fontFamily: 'Montserrat, "Noto Sans Telugu", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif', fontSize: `${fontSize}px`, fontWeight: 800, lineHeight: 1, textTransform: 'uppercase', animation: 'hormoziPop 120ms ease-out both', transformOrigin: 'center center' }}>
+    <span style={{ display: 'inline-flex', justifyContent: 'center', whiteSpace: 'nowrap', transform: `scaleX(${widthScale})`, transformOrigin: 'center center' }}>
+      {chunk.words.map((word, index) => <span key={`${chunk.startIndex + index}-${word.text}`} style={{ display: 'inline-block', whiteSpace: 'nowrap', color: index === localActiveIndex && style.highlight.enabled ? style.hormozi.highlightColor : style.textColor, WebkitTextStroke: strokeWidth > 0 ? `${strokeWidth}px #000000` : '0 transparent', paintOrder: 'stroke fill', textShadow: `0 ${shadowY}px ${shadowBlur}px rgba(0,0,0,.6)`, marginRight: index < chunk.words.length - 1 ? '.28em' : 0 }}>{word.text.toLocaleUpperCase()}</span>)}
+    </span>
+  </div>;
+}
 
 function rgba(hex: string, opacity: number) {
   const raw = hex.slice(1);
@@ -168,6 +194,9 @@ export default function CaptionRenderer({ style, text, words, activeWordIndex = 
   const timed = Boolean(words?.length && words.length === tokens.length && words.every((word) => Number.isFinite(word.start) && Number.isFinite(word.end)));
   if (style.premium.enabled) {
     return <PremiumCaptionBlock key={`${words?.[0]?.start ?? 0}`} style={style} text={text} words={timed ? words : undefined} activeWordIndex={activeWordIndex} revealedWordIndex={revealedWordIndex} containerSize={containerSize} className={className} />;
+  }
+  if (style.hormozi.enabled) {
+    return <HormoziCaptionBlock style={style} text={text} words={timed ? words : undefined} activeWordIndex={activeWordIndex} revealedWordIndex={revealedWordIndex} containerSize={containerSize} className={className} />;
   }
   const fontSize = scaleToFontPixels(style.scale, containerSize.height);
   const lineWords = breakCaptionLines(tokens, containerSize.width * 0.85 / fontSize, maxWordsPerLine, maxLinesPerSubtitle);

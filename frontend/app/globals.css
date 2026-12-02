@@ -3,12 +3,21 @@
 @tailwind components;
 @tailwind utilities;
 
+@font-face {
+  font-family: 'Montserrat';
+  src: url('/fonts/Montserrat-ExtraBold.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+}
+
 html {
   scroll-behavior: smooth;
 }
 
 @keyframes captionZoom { from { opacity: 0; transform: scale(.78); } to { opacity: 1; transform: scale(1); } }
 @keyframes captionPop { 0% { opacity: 0; transform: scale(.6); } 75% { transform: scale(1.08); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes hormoziPop { 0% { opacity: 0; transform: scale(.85); } 58% { opacity: 1; transform: scale(1.05); } 100% { opacity: 1; transform: scale(1); } }
 @keyframes captionFade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes captionSlide { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes captionType { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }

@@ -23,7 +23,7 @@ COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY fonts/ ./fonts/
-RUN fc-cache -f
+RUN test -s ./fonts/Montserrat-ExtraBold.ttf && fc-cache -f
 
 USER appuser
 EXPOSE 8000

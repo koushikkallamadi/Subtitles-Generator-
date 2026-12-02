@@ -8,8 +8,11 @@ import CaptionRenderer from './CaptionRenderer';
 function Sample({ preset }: { preset: CaptionPreset }) {
   const sampleWords = preset.sample.split(/\s+/).map((text, index) => ({ text, start: index * .3, end: (index + 1) * .3 }));
   const sampleStyle = preset.style;
+  const sampleScale = preset.name === 'Premium' || preset.name === 'Hormozi' ? 0.72 : 1;
   return <div className="flex h-24 items-center justify-center overflow-hidden rounded-xl bg-[radial-gradient(ellipse_at_50%_42%,#383B45_0%,#17191F_74%)] px-2.5" style={{ containerType: 'inline-size' }}>
-    <CaptionRenderer style={sampleStyle} text={preset.sample} words={sampleWords} activeWordIndex={preset.activeWordIndex ?? 0} revealedWordIndex={sampleWords.length - 1} containerSize={{ width: 260, height: 320 }} />
+    <div className="w-full" style={{ transform: `scale(${sampleScale})`, transformOrigin: 'center center' }}>
+      <CaptionRenderer style={sampleStyle} text={preset.sample} words={sampleWords} activeWordIndex={preset.activeWordIndex ?? 0} revealedWordIndex={sampleWords.length - 1} containerSize={{ width: 260, height: 320 }} />
+    </div>
   </div>;
 }
 
