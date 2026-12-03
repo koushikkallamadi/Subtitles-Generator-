@@ -54,6 +54,16 @@ class ProbeVideoTests(unittest.TestCase):
             "has_video": True,
         })
 
+    def test_source_bitrate_budget_stays_below_input_with_audio_headroom(self):
+        source = types.SimpleNamespace(is_file=lambda: True, stat=lambda: types.SimpleNamespace(st_size=1_000_000))
+        bitrate = export.source_matched_video_bitrate(source, {"duration": 10, "audio_bitrate": 128_000})
+
+        self.assertEqual(bitrate, 576_000)
+
+    def test_source_bitrate_budget_returns_none_without_duration(self):
+        source = types.SimpleNamespace(is_file=lambda: True, stat=lambda: types.SimpleNamespace(st_size=1_000_000))
+        self.assertIsNone(export.source_matched_video_bitrate(source, {"duration": 0}))
+
 
 class PremiumExportTests(unittest.TestCase):
     def test_premium_export_uses_stacked_text_glow_and_premium_geometry(self):

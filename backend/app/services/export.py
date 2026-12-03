@@ -663,7 +663,7 @@ def build_ass(cues: list[dict[str, Any]], style: dict[str, Any], width: int, hei
 
 
 def probe_video(path: Path) -> dict[str, Any]:
-    result = subprocess.run([get_ffprobe_cmd(), "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration:format=duration", "-of", "json", str(path)], capture_output=True, text=True, check=True)
+    result = subprocess.run([get_ffprobe_cmd(), "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,bit_rate:format=duration", "-of", "json", str(path)], capture_output=True, text=True, check=True)
     data = json.loads(result.stdout)
     streams = data.get("streams") or []
     format_duration = _num(data.get("format", {}).get("duration"), 0)
@@ -671,10 +671,13 @@ def probe_video(path: Path) -> dict[str, Any]:
     if video_stream is None:
         video_stream = next((item for item in streams if "width" in item and "height" in item), None)
     audio_stream = next((item for item in streams if item.get("codec_type") == "audio"), {})
+    audio_bitrate = int(_num(audio_stream.get("bit_rate"), 0)) or None
     if video_stream is None:
         metadata = {"width": 1920, "height": 1080, "fps": "30/1", "duration": format_duration if format_duration > 0 else None, "has_video": False}
         if audio_stream.get("codec_name"):
             metadata["audio_codec"] = audio_stream["codec_name"]
+        if audio_bitrate:
+            metadata["audio_bitrate"] = audio_bitrate
         return metadata
     duration = _num(video_stream.get("duration"), format_duration)
     fps = video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or "30/1"
@@ -683,7 +686,20 @@ def probe_video(path: Path) -> dict[str, Any]:
     metadata = {"width": int(video_stream["width"]), "height": int(video_stream["height"]), "fps": fps, "duration": duration if duration > 0 else None, "has_video": True}
     if audio_stream.get("codec_name"):
         metadata["audio_codec"] = audio_stream["codec_name"]
+    if audio_bitrate:
+        metadata["audio_bitrate"] = audio_bitrate
     return metadata
+
+
+def source_matched_video_bitrate(source: Path, metadata: dict[str, Any], size_ratio: float = 0.88) -> int | None:
+    """Budget the encoded video below the source's total bitrate, leaving muxing headroom."""
+    duration = _num(metadata.get("duration"), 0)
+    if duration <= 0 or not source.is_file():
+        return None
+    audio_codec = str(metadata.get("audio_codec") or "").lower()
+    audio_bitrate = _num(metadata.get("audio_bitrate"), 192_000 if audio_codec not in {"aac", "mp3", "ac3", "eac3", "alac"} else 0)
+    source_total_bitrate = source.stat().st_size * 8 / duration
+    return max(100_000, round(source_total_bitrate * size_ratio - audio_bitrate))
 
 
 def _filter_path(path: Path) -> str:
@@ -713,14 +729,31 @@ def _available_cpu_count() -> int:
 
 def _run_ffmpeg(job_id: str, kind: str, source: Path | None, output: Path, ass_path: Path, metadata: dict[str, Any], log_path: Path, deadline: float, set_progress) -> None:
     fonts_arg = f":fontsdir={_filter_path(FONTS_DIR)}"
-    max_height = max(0, int(settings.EXPORT_MAX_HEIGHT or 0))
-    scale_filter = f"scale=-2:min(ih\\,{max_height})," if max_height > 0 else ""
-    vf = f"{scale_filter}subtitles=filename={_filter_path(ass_path)}{fonts_arg}"
-    export_preset = str(settings.EXPORT_PRESET or "veryfast").strip()
+    # Keep the longer edge at or below 1080p dimensions (1920px), preserving
+    # aspect ratio and avoiding costly 4K caption rendering/encoding by default.
+    max_dimension = max(2, int(getattr(settings, "EXPORT_MAX_HEIGHT", 1920) or 1920))
+    fps_limit = max(1, int(getattr(settings, "EXPORT_MAX_FPS", 30) or 30))
+    scale_filter = f"scale=w={max_dimension}:h={max_dimension}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    try:
+        source_fps_parts = str(metadata.get("fps", "30/1")).split("/", 1)
+        source_fps = float(source_fps_parts[0]) / float(source_fps_parts[1]) if len(source_fps_parts) == 2 else float(source_fps_parts[0])
+    except (TypeError, ValueError, ZeroDivisionError):
+        source_fps = float(fps_limit)
+    fps_filter = f",fps={fps_limit}" if source_fps > fps_limit else ""
+    vf = f"{scale_filter}{fps_filter},subtitles=filename={_filter_path(ass_path)}{fonts_arg}"
+    export_preset = str(settings.EXPORT_PRESET or "ultrafast").strip()
     export_crf = max(0, min(51, int(settings.EXPORT_CRF if settings.EXPORT_CRF is not None else 18)))
-    video_encoder = ["-c:v", "libx264", "-preset", export_preset, "-crf", str(export_crf), "-threads", str(_available_cpu_count()), "-pix_fmt", "yuv420p"]
     audio_codec = str(metadata.get("audio_codec") or "").lower()
     audio_encoder = ["-c:a", "copy"] if audio_codec in {"aac", "mp3", "ac3", "eac3", "alac"} else ["-c:a", "aac", "-b:a", "192k"]
+    video_encoder = ["-c:v", "libx264", "-preset", export_preset, "-threads", str(_available_cpu_count()), "-pix_fmt", "yuv420p"]
+    source_video_bitrate = source_matched_video_bitrate(source, metadata) if source is not None and kind == "video" and metadata.get("has_video", True) else None
+    if source_video_bitrate:
+        # ABR plus VBV keeps the output near 88% of the source's total data rate.
+        # The headroom accounts for audio and MP4/container overhead and prevents
+        # high-detail 4K footage from ballooning under a CRF-only encode.
+        video_encoder.extend(["-b:v", str(source_video_bitrate), "-maxrate", str(source_video_bitrate), "-bufsize", str(source_video_bitrate * 2)])
+    else:
+        video_encoder.extend(["-crf", str(export_crf)])
     if kind == "video":
         if metadata.get("has_video", True):
             command = [get_ffmpeg_cmd(), "-hide_banner", "-y", "-i", str(source), "-vf", vf, "-map", "0:v:0", "-map", "0:a?", *video_encoder, *audio_encoder, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(output)]
@@ -925,6 +958,8 @@ def _export_worker(job_id: str, project_id: str, kind: str, source: Path | None,
         ass_path.write_text(build_ass(cues, style, metadata["width"], metadata["height"], offset), encoding="utf-8-sig")
         step("Rendering green-screen video" if kind == "greenscreen" else "Burning captions into video")
         _run_ffmpeg(job_id, kind, source, output, ass_path, metadata, log_path, deadline, lambda percent, indeterminate, remaining: update(percent=percent, indeterminate=indeterminate, remaining_seconds=remaining))
+        if kind == "video" and source is not None and metadata.get("has_video", True) and output.stat().st_size > source.stat().st_size:
+            raise ExportFailure("The export exceeded the source file size and was removed to avoid a larger download.")
         step("Finalizing export")
         if not output.is_file() or output.stat().st_size <= 0:
             raise ExportFailure("Export finished but the output file is missing or empty")
