@@ -1,23 +1,22 @@
 import { captureAudioFromVideo } from './audioCapture';
-import { createAudioProject, uploadProject, type ProjectRecord } from './projects';
+import { createAudioProject, type ProjectRecord } from './projects';
 import type { TransferProgress } from './uploadRequest';
 
-export type LocalProjectStage = 'extracting' | 'uploading-audio' | 'uploading-video';
+export type LocalProjectStage = 'extracting' | 'uploading-audio';
 
-/** Uploads compact audio on success; uploads the source video once only when extraction itself fails. */
+/** Keeps the source video local and creates the project by uploading extracted audio only. */
 export async function createProjectFromLocalFile(
   video: File,
   language: string,
   style: string,
   onStage: (stage: LocalProjectStage, progress: number, transfer?: TransferProgress) => void,
-  onVideoFallback: () => void,
 ): Promise<ProjectRecord> {
   let audio: File;
   try {
     audio = (await captureAudioFromVideo(video, ({ progress }) => onStage('extracting', progress))).file;
-  } catch {
-    onVideoFallback();
-    return uploadProject(video, language, style, (progress) => onStage('uploading-video', progress.percent, progress));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'The browser could not extract audio.';
+    throw new Error(`Audio extraction failed. The video was not uploaded. ${reason}`);
   }
 
   return createAudioProject(video, audio, language, style, (progress) => onStage('uploading-audio', progress.percent, progress));

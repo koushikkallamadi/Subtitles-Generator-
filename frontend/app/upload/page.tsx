@@ -35,13 +35,13 @@ export default function UploadPage() {
     router.push('/editor');
     try {
       const project = await createProjectFromLocalFile(file, language, style, (stage, progress, currentTransfer) => {
-        setAudioPreparation(stage === 'uploading-audio' ? 'uploading' : stage === 'uploading-video' ? 'uploading-video' : 'extracting', progress);
+        setAudioPreparation(stage === 'uploading-audio' ? 'uploading' : 'extracting', progress);
         if (currentTransfer) { setTransfer(currentTransfer); setTransferProgress(currentTransfer); }
-      }, () => setAudioPreparationMessage('Audio extraction failed, uploading the video instead.'));
+      });
       setProjectId(project.id);
       setProjectMedia(project.media_available, project.audio_available ?? true);
       useVideoStore.setState({ duration: project.duration });
-      setAudioPreparationMessage(project.media_available && !project.audio_available ? 'Video uploaded as fallback because audio extraction failed.' : '');
+      setAudioPreparationMessage('');
       setAudioPreparation('ready', 100);
       if (sample) {
         setCues(SAMPLE_CUES);

@@ -49,13 +49,12 @@ export default function HomePage() {
     try {
       const initial = useVideoStore.getState();
       const project = await createProjectFromLocalFile(file, initial.language, initial.style, (stage, progress, transfer) => {
-        const isVideoUpload = stage === "uploading-video";
-        useVideoStore.getState().setAudioPreparation(stage === "uploading-audio" ? "uploading" : isVideoUpload ? "uploading-video" : "extracting", progress);
+        useVideoStore.getState().setAudioPreparation(stage === "uploading-audio" ? "uploading" : "extracting", progress);
         if (transfer) {
           setTransferProgress(transfer);
           useVideoStore.getState().setTransferProgress(transfer);
         }
-      }, () => useVideoStore.getState().setAudioPreparationMessage("Audio extraction failed, uploading the video instead."));
+      });
       const current = useVideoStore.getState();
       current.setProjectId(project.id);
       useVideoStore.setState({ duration: project.duration });
@@ -63,7 +62,7 @@ export default function HomePage() {
       current.setLanguage(project.language);
       current.setStyle(project.style);
       current.setTransferProgress(null);
-      current.setAudioPreparationMessage(project.media_available && !project.audio_available ? "Video uploaded as fallback because audio extraction failed." : "");
+      current.setAudioPreparationMessage("");
       current.setAudioPreparation("ready", 100);
     } catch (preparationError) {
       const message = preparationError instanceof Error ? preparationError.message : "Could not prepare this video.";

@@ -39,7 +39,7 @@ export async function captureAudioFromVideo(
   onProgress: (value: AudioCaptureProgress) => void,
 ): Promise<{ file: File; duration: number }> {
   if (file.size > MAX_DECODE_BYTES) {
-    throw new Error("This file is too large for local audio extraction. Use the full-upload fallback.");
+    throw new Error("This video is over the 300 MB local audio-extraction limit.");
   }
   const AudioContextConstructor = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   const OfflineAudioContextConstructor = window.OfflineAudioContext || (window as typeof window & { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
