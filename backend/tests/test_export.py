@@ -115,7 +115,7 @@ class PremiumExportTests(unittest.TestCase):
         self.assertIn("automatically", ass)
         self.assertNotIn("BorderStyle=3", ass)
 
-    def test_ass_premium_keeps_endukante_phrase_to_two_unwrapped_lines(self):
+    def test_ass_premium_breaks_long_phrase_into_width_safe_whole_word_chunks(self):
         style = {"premium": {
             "enabled": True, "accentColor": "#5638FF", "glowColor": "#5B8CFF",
             "gradientEnabled": False, "accentGradient": ["#1F4BFF", "#3FA0FF"],
@@ -133,7 +133,8 @@ class PremiumExportTests(unittest.TestCase):
         ass = export.build_ass([cue], style, 1080, 1920)
 
         self.assertIn(r"\q2", ass)
-        self.assertIn(r"endukante ee unit\N{", ass)
+        self.assertIn(r"endukante ee\N{", ass)
+        self.assertIn("}unit\n", ass)
         self.assertIn("}prices", ass)
         self.assertNotIn("chepinchukond\\Ni", ass)
 
