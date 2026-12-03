@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Clock3, Download, FileText, Film, LoaderCircle, Send, Star, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { useVideoStore } from '../../store/videoStore';
 import { SectionHeading } from './PresetGrid';
@@ -7,6 +7,7 @@ import { breakCaptionLines } from '../../lib/captionLines';
 import { scaleToFontPixels } from '../../lib/captionStyle';
 import TransferProgress from '../TransferProgress';
 import type { TransferProgress as TransferProgressData } from '../../lib/uploadRequest';
+import type { LocalExportProgress } from '../../lib/localVideoExport';
 
 function stamp(seconds: number, separator: ',' | '.') {
   const total = Math.max(0, Math.round((seconds + useVideoStore.getState().timingOffset) * 1000));
@@ -37,6 +38,10 @@ export default function ExportCards() {
   const [exportJobs, setExportJobs] = useState<Record<string, ExportJob | null>>({});
   const [exportErrors, setExportErrors] = useState<Record<string, string>>({});
   const [startedAt, setStartedAt] = useState<Record<string, number>>({});
+  const [localProgress, setLocalProgress] = useState<LocalExportProgress | null>(null);
+  const [localSaved, setLocalSaved] = useState<string | null>(null);
+  const [localFallback, setLocalFallback] = useState('');
+  const exportControllers = useRef<Partial<Record<'video' | 'greenscreen', AbortController>>>({});
   useEffect(() => { setExportJobs({}); setExportErrors({}); setStartedAt({}); }, [projectId]);
   const running = Object.values(exportJobs).some((job) => job && (job.status === 'queued' || job.status === 'running'));
   useEffect(() => {
@@ -70,20 +75,52 @@ export default function ExportCards() {
   }, [exportJobs, startedAt]);
   const runExport = async (kind: 'video' | 'greenscreen') => {
     if (!projectId) { setExportErrors((current) => ({ ...current, [kind]: 'Save or upload this video as a project before exporting.' })); return; }
-    if (!projectMediaAvailable && !localVideoFile) { setExportErrors((current) => ({ ...current, [kind]: 'The local video is no longer available. Pick it again to export this project.' })); return; }
+    if (kind === 'video' && !projectMediaAvailable && !localVideoFile) { setExportErrors((current) => ({ ...current, [kind]: 'The local video is no longer available. Pick it again to export this project.' })); return; }
     setExportErrors((current) => ({ ...current, [kind]: '' }));
+    if (kind === 'video' && localVideoFile) {
+      setLocalSaved(null);
+      setLocalFallback('');
+      setLocalProgress({ percent: 0, secondsRemaining: null });
+      const localController = new AbortController();
+      exportControllers.current[kind] = localController;
+      try {
+        const { exportVideoLocally } = await import('../../lib/localVideoExport');
+        const state = useVideoStore.getState();
+        const result = await exportVideoLocally(localVideoFile, state.projectName, state.cues, state.captionStyle, state.timingOffset, state.maxWordsPerLine, state.maxLinesPerSubtitle, setLocalProgress, localController.signal);
+        setLocalSaved(result.filename);
+        setLocalProgress(null);
+        return;
+      } catch (error) {
+        setLocalProgress(null);
+        if (localController.signal.aborted || error instanceof DOMException && error.name === 'AbortError') {
+          setExportErrors((current) => ({ ...current, [kind]: 'Export cancelled.' }));
+          return;
+        }
+        setLocalFallback(error instanceof Error ? `${error.message} The standard export will upload the video to the server.` : 'Local export failed. The standard export will upload the video to the server.');
+      } finally {
+        delete exportControllers.current[kind];
+      }
+    }
     setStartedAt((current) => ({ ...current, [kind]: Date.now() }));
     setExportJobs((current) => ({ ...current, [kind]: { job_id: '', status: 'queued', step: 'Starting export', percent: 0 } }));
+    const serverController = new AbortController();
+    exportControllers.current[kind] = serverController;
     try {
       let job: ExportJob;
-      if (!projectMediaAvailable && localVideoFile) {
+      if (kind === 'video' && !projectMediaAvailable && localVideoFile) {
         setUploadingKind(kind);
         job = await startProjectExportWithVideo(projectId, kind, captionStyle, timingOffset, localVideoFile, (progress) => {
           setUploadProgress(progress);
           setTransferProgress(progress);
-        });
+        }, serverController.signal);
       } else {
-        job = await startProjectExport(projectId, kind, captionStyle, timingOffset);
+        const video = document.querySelector('video');
+        const frame = kind === 'greenscreen' ? {
+          width: video && video.videoWidth >= 320 ? video.videoWidth - video.videoWidth % 2 : undefined,
+          height: video && video.videoHeight >= 320 ? video.videoHeight - video.videoHeight % 2 : undefined,
+          fps: 30,
+        } : undefined;
+        job = await startProjectExport(projectId, kind, captionStyle, timingOffset, frame, serverController.signal);
       }
       setUploadingKind(null);
       setUploadProgress(null);
@@ -95,9 +132,12 @@ export default function ExportCards() {
       setTransferProgress(null);
       setExportJobs((current) => ({ ...current, [kind]: null }));
       setStartedAt((current) => { const next = { ...current }; delete next[kind]; return next; });
-      setExportErrors((current) => ({ ...current, [kind]: error instanceof Error ? error.message : 'Could not start export' }));
+      const cancelled = exportControllers.current[kind]?.signal.aborted;
+      setExportErrors((current) => ({ ...current, [kind]: cancelled ? 'Export cancelled.' : error instanceof Error ? error.message : 'Could not start export' }));
     }
+    delete exportControllers.current[kind];
   };
+  const cancelActiveExport = (kind: 'video' | 'greenscreen') => exportControllers.current[kind]?.abort();
   const stopExport = async (kind: 'video' | 'greenscreen', jobId: string) => {
     setExportErrors((current) => ({ ...current, [kind]: '' }));
     try { await cancelExportJob(jobId); }
@@ -110,19 +150,22 @@ export default function ExportCards() {
       <article className="rounded-2xl border border-gray-700/80 bg-[#202329] p-3.5">
         <div className="flex items-start gap-3"><FileText size={19} className="mt-0.5 shrink-0 text-gray-200" /><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">.SRT file</h3><span className="rounded-full border border-gray-600 px-2.5 py-1 text-[10px] text-gray-300">Fastest</span></div><p className="mt-1 text-xs leading-relaxed text-gray-400">Timed subtitle file you can import into Premiere, Resolve, Final Cut, or CapCut.</p><div className="mt-3 flex items-center gap-3"><button type="button" onClick={() => download('srt')} className="rounded-lg bg-[#dc735c] px-3 py-1.5 text-xs font-semibold text-[#241916] hover:bg-[#e88770]">Download .SRT</button><button type="button" onClick={() => download('vtt')} className="text-xs font-semibold text-gray-300 underline decoration-gray-600 underline-offset-4 hover:text-white">.VTT</button></div></div></div>
       </article>
-      <ExportCard kind="greenscreen" icon={<Film size={19} />} title="Green-screen layer (.mp4)" badge="Fast" description="Captions on solid green. Import it into Premiere, Resolve, Final Cut, or CapCut and remove the green with chroma key." job={exportJobs.greenscreen} error={exportErrors.greenscreen} busy={running} startedAt={startedAt.greenscreen} onStart={runExport} onCancel={stopExport} projectId={projectId} uploadProgress={uploadingKind === 'greenscreen' ? uploadProgress : null} />
-      <ExportCard kind="video" icon={<Film size={19} />} title="Export complete video" badge="Slow" description="Captions are burned into your uploaded video so it is ready to share." job={exportJobs.video} error={exportErrors.video} busy={running} startedAt={startedAt.video} onStart={runExport} onCancel={stopExport} projectId={projectId} uploadProgress={uploadingKind === 'video' ? uploadProgress : null} />
+      <ExportCard kind="greenscreen" icon={<Film size={19} />} title="Green-screen layer (.mp4)" badge="No source upload" description="Creates a caption layer on green without uploading or needing the original video." job={exportJobs.greenscreen} error={exportErrors.greenscreen} busy={running} startedAt={startedAt.greenscreen} onStart={runExport} onCancel={stopExport} onCancelUpload={cancelActiveExport} projectId={projectId} uploadProgress={uploadingKind === 'greenscreen' ? uploadProgress : null} />
+      <ExportCard kind="video" icon={<Film size={19} />} title="Export complete video" badge={localVideoFile ? 'On this device' : 'Server'} description={localVideoFile ? 'Burn captions into an MP4 on this device. The original video stays local in supported browsers.' : 'Captions are burned into the server copy of your video.'} job={exportJobs.video} error={exportErrors.video} busy={running || Boolean(localProgress)} startedAt={startedAt.video} onStart={runExport} onCancel={stopExport} onCancelUpload={cancelActiveExport} projectId={projectId} uploadProgress={uploadingKind === 'video' ? uploadProgress : null} localProgress={localProgress} localSaved={localSaved} localFallback={localFallback} />
     </div>
   </section>;
 }
 
-function ExportCard({ icon, title, badge, description, kind, job, error, busy, startedAt, onStart, onCancel, projectId, uploadProgress }: { icon: React.ReactNode; title: string; badge: string; description: string; kind: 'video' | 'greenscreen'; job?: ExportJob | null; error?: string; busy: boolean; startedAt?: number; onStart: (kind: 'video' | 'greenscreen') => void; onCancel: (kind: 'video' | 'greenscreen', jobId: string) => void; projectId: string | null; uploadProgress?: TransferProgressData | null }) {
+function ExportCard({ icon, title, badge, description, kind, job, error, busy, startedAt, onStart, onCancel, onCancelUpload, projectId, uploadProgress, localProgress, localSaved, localFallback }: { icon: React.ReactNode; title: string; badge: string; description: string; kind: 'video' | 'greenscreen'; job?: ExportJob | null; error?: string; busy: boolean; startedAt?: number; onStart: (kind: 'video' | 'greenscreen') => void; onCancel: (kind: 'video' | 'greenscreen', jobId: string) => void; onCancelUpload: (kind: 'video' | 'greenscreen') => void; projectId: string | null; uploadProgress?: TransferProgressData | null; localProgress?: LocalExportProgress | null; localSaved?: string | null; localFallback?: string }) {
   const finished = job?.status === 'done';
   const elapsed = startedAt ? Date.now() - startedAt : 0;
   const preparingFonts = Boolean(job && (job.status === 'queued' || job.status === 'running') && elapsed >= 60_000 && (job.percent === 0 || job.percent === null));
   return <article className="rounded-2xl border border-gray-700/80 bg-[#202329] p-3.5"><div className="flex items-start gap-3"><span className="mt-0.5 shrink-0 text-gray-300">{icon}</span><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">{title}</h3><span className="shrink-0 rounded-full border border-gray-600 px-2.5 py-1 text-[10px] text-gray-300">{badge}</span></div><p className="mt-1 text-xs leading-relaxed text-gray-400">{description}</p>
-    {uploadProgress && <div className="mt-3"><TransferProgress progress={uploadProgress} label="Uploading video for export" /></div>}
-    {job && (job.status === 'queued' || job.status === 'running') ? <div className="mt-3"><div className="flex items-center gap-1.5 text-[11px] text-gray-300"><LoaderCircle size={13} className="animate-spin" />{job.step}<span className="ml-auto tabular-nums">{job.indeterminate || job.percent === null ? 'Progress unavailable' : `${job.percent}%`}</span><button type="button" onClick={() => onCancel(kind, job.job_id)} className="ml-2 rounded-md border border-gray-600 px-2 py-1 text-[10px] text-gray-300 hover:border-red-400 hover:text-red-200">Cancel</button></div>{job.indeterminate || job.percent === null ? <p className="mt-2 text-[11px] text-gray-500">The source duration is unknown, so progress cannot be estimated.</p> : <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-gray-700"><div className="h-full rounded-full bg-[#dc735c] transition-all" style={{ width: `${Math.max(0, Math.min(100, job.percent || 0))}%` }} /></div>}{job.remaining_seconds != null && <p className="mt-1 text-[11px] text-gray-400">About {job.remaining_seconds}s remaining</p>}
+    {uploadProgress && <div className="mt-3"><TransferProgress progress={uploadProgress} label="Uploading video for export" /><button type="button" onClick={() => onCancelUpload(kind)} className="mt-2 rounded-md border border-gray-600 px-2.5 py-1 text-[11px] text-gray-300 hover:border-red-400 hover:text-red-200">Cancel upload</button></div>}
+    {localProgress && <div className="mt-3 rounded-xl border border-gray-700 bg-[#191c22] p-3" role="status" aria-live="polite"><div className="flex items-center justify-between gap-2 text-[11px] text-gray-300"><span className="flex items-center gap-1.5"><LoaderCircle size={13} className="animate-spin" />Rendering on this device</span><span className="tabular-nums">{localProgress.percent}%</span></div><div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-gray-700"><div className="h-full rounded-full bg-[#dc735c] transition-[width]" style={{ width: `${Math.max(0, Math.min(100, localProgress.percent))}%` }} /></div>{localProgress.secondsRemaining != null && <p className="mt-1 text-[11px] text-gray-400">About {Math.ceil(localProgress.secondsRemaining)}s remaining</p>}<div className="mt-2 flex items-center justify-between"><p className="text-[10px] text-gray-500">Keep this tab open until the file is saved.</p><button type="button" onClick={() => onCancelUpload(kind)} className="rounded-md border border-gray-600 px-2.5 py-1 text-[11px] text-gray-300 hover:border-red-400 hover:text-red-200">Cancel export</button></div></div>}
+    {localSaved && kind === 'video' && <p className="mt-3 flex items-center gap-1.5 text-xs text-emerald-300"><CheckCircle2 size={14} />Saved {localSaved} to your device.</p>}
+    {localFallback && kind === 'video' && <p role="status" className="mt-2 text-[11px] text-amber-200">{localFallback}</p>}
+    {job && (job.status === 'queued' || job.status === 'running') ? <div className="mt-3"><div className="flex items-center gap-1.5 text-[11px] text-gray-300"><LoaderCircle size={13} className="animate-spin" />{job.step}<span className="ml-auto tabular-nums">{job.indeterminate || job.percent === null ? 'Progress unavailable' : `${job.percent}%`}</span>{job.job_id ? <button type="button" onClick={() => onCancel(kind, job.job_id)} className="ml-2 rounded-md border border-gray-600 px-2 py-1 text-[10px] text-gray-300 hover:border-red-400 hover:text-red-200">Cancel export</button> : !uploadProgress && <button type="button" onClick={() => onCancelUpload(kind)} className="ml-2 rounded-md border border-gray-600 px-2 py-1 text-[10px] text-gray-300 hover:border-red-400 hover:text-red-200">Cancel</button>}</div>{job.indeterminate || job.percent === null ? <p className="mt-2 text-[11px] text-gray-500">The source duration is unknown, so progress cannot be estimated.</p> : <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-gray-700"><div className="h-full rounded-full bg-[#dc735c] transition-all" style={{ width: `${Math.max(0, Math.min(100, job.percent || 0))}%` }} /></div>}{job.remaining_seconds != null && <p className="mt-1 text-[11px] text-gray-400">About {job.remaining_seconds}s remaining</p>}
 {preparingFonts && <p className="mt-2 text-[11px] text-amber-200">Preparing fonts, first export can take longer.</p>}</div> : finished ? <a href={`${backendUrl}/projects/${encodeURIComponent(projectId || '')}/export/${kind}/download`} className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#dc735c] px-3 py-1.5 text-xs font-semibold text-[#241916] hover:bg-[#e88770]"><Download size={14} />Download .MP4</a> : <button type="button" disabled={busy} onClick={() => onStart(kind)} className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-gray-600 px-3 py-1.5 text-xs font-semibold text-gray-200 hover:border-[#dc735c] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"><Clock3 size={13} />{job?.status === 'error' ? 'Try again' : 'Export .MP4'}</button>}
     {(error || job?.error) && <p role="alert" className="mt-2 text-xs text-red-300">{error || job?.error}</p>}
     {finished && job?.job_id && projectId && <ExportFeedbackForm key={job.job_id} projectId={projectId} jobId={job.job_id} kind={kind} />}

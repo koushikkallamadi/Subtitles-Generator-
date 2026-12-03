@@ -7,7 +7,7 @@ export type TransferProgress = {
   waking: boolean;
 };
 
-export function postFormWithProgress<T>(url: string, body: FormData, onProgress: (progress: TransferProgress) => void): Promise<T> {
+export function postFormWithProgress<T>(url: string, body: FormData, onProgress: (progress: TransferProgress) => void, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     const startedAt = performance.now();
@@ -16,6 +16,10 @@ export function postFormWithProgress<T>(url: string, body: FormData, onProgress:
     const wakeTimer = window.setTimeout(() => {
       if (!hasSentBytes && !finished) onProgress({ loaded: 0, total: 0, percent: 0, bytesPerSecond: 0, secondsRemaining: null, waking: true });
     }, 5000);
+    const cleanup = () => { finished = true; window.clearTimeout(wakeTimer); signal?.removeEventListener('abort', abortRequest); };
+    const abortRequest = () => request.abort();
+    if (signal?.aborted) { cleanup(); reject(new Error('Upload was cancelled.')); return; }
+    signal?.addEventListener('abort', abortRequest, { once: true });
 
     request.open("POST", url);
     request.withCredentials = true;
@@ -33,8 +37,7 @@ export function postFormWithProgress<T>(url: string, body: FormData, onProgress:
       });
     };
     request.onload = () => {
-      finished = true;
-      window.clearTimeout(wakeTimer);
+      cleanup();
       if (request.status >= 200 && request.status < 300) {
         try { resolve(JSON.parse(request.responseText) as T); }
         catch { reject(new Error("The server returned an invalid response.")); }
@@ -44,8 +47,8 @@ export function postFormWithProgress<T>(url: string, body: FormData, onProgress:
       try { message = JSON.parse(request.responseText).detail || message; } catch { /* Keep the HTTP status. */ }
       reject(new Error(message));
     };
-    request.onerror = () => { finished = true; window.clearTimeout(wakeTimer); reject(new Error("Upload failed. Check your connection and try again.")); };
-    request.onabort = () => { finished = true; window.clearTimeout(wakeTimer); reject(new Error("Upload was cancelled.")); };
+    request.onerror = () => { cleanup(); reject(new Error("Upload failed. Check your connection and try again.")); };
+    request.onabort = () => { cleanup(); reject(new Error("Upload was cancelled.")); };
     request.send(body);
   });
 }

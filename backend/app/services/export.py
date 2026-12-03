@@ -711,7 +711,7 @@ def _available_cpu_count() -> int:
         return max(1, os.cpu_count() or 1)
 
 
-def _run_ffmpeg(job_id: str, kind: str, source: Path, output: Path, ass_path: Path, metadata: dict[str, Any], log_path: Path, deadline: float, set_progress) -> None:
+def _run_ffmpeg(job_id: str, kind: str, source: Path | None, output: Path, ass_path: Path, metadata: dict[str, Any], log_path: Path, deadline: float, set_progress) -> None:
     fonts_arg = f":fontsdir={_filter_path(FONTS_DIR)}"
     max_height = max(0, int(settings.EXPORT_MAX_HEIGHT or 0))
     scale_filter = f"scale=-2:min(ih\\,{max_height})," if max_height > 0 else ""
@@ -830,7 +830,7 @@ def _run_ffmpeg(job_id: str, kind: str, source: Path, output: Path, ass_path: Pa
             raise ExportFailure("FFmpeg exited successfully but the export file is missing or empty")
 
 
-def start_job(project_id: str, kind: str, source: Path, cues: list[dict[str, Any]], style: dict[str, Any], offset: float) -> tuple[str, bool]:
+def start_job(project_id: str, kind: str, source: Path | None, cues: list[dict[str, Any]], style: dict[str, Any], offset: float, metadata: dict[str, Any] | None = None) -> tuple[str, bool]:
     with _jobs_lock:
         for existing_id, job in jobs.items():
             if job.get("project_id") == project_id and job.get("kind") == kind and job.get("status") in {"queued", "running"}:
@@ -840,7 +840,7 @@ def start_job(project_id: str, kind: str, source: Path, cues: list[dict[str, Any
         job_id = str(uuid.uuid4())
         jobs[job_id] = {"id": job_id, "project_id": project_id, "kind": kind, "status": "queued", "step": "Queued", "percent": 0, "indeterminate": False, "error": None, "timings": {}, "started_at": time.time()}
         _job_controls[job_id] = {"cancel": threading.Event(), "process": None, "render_started": False}
-    thread = threading.Thread(target=_export_worker, args=(job_id, project_id, kind, source, cues, style, offset), daemon=True)
+    thread = threading.Thread(target=_export_worker, args=(job_id, project_id, kind, source, cues, style, offset, metadata), daemon=True)
     try:
         thread.start()
     except Exception:
@@ -868,7 +868,7 @@ def cancel_job(job_id: str) -> dict[str, Any] | None:
         return dict(job)
 
 
-def _export_worker(job_id: str, project_id: str, kind: str, source: Path, cues: list[dict[str, Any]], style: dict[str, Any], offset: float) -> None:
+def _export_worker(job_id: str, project_id: str, kind: str, source: Path | None, cues: list[dict[str, Any]], style: dict[str, Any], offset: float, source_metadata: dict[str, Any] | None = None) -> None:
     folder = EXPORT_ROOT / project_id
     output = folder / f"export_{kind}.mp4"
     ass_path = folder / f"export_{kind}.ass"
@@ -893,7 +893,7 @@ def _export_worker(job_id: str, project_id: str, kind: str, source: Path, cues: 
         if previous_name:
             elapsed = now - previous_start
             step_timings[previous_name] = step_timings.get(previous_name, 0) + elapsed
-            source_bytes = source.stat().st_size if source.is_file() else 0
+            source_bytes = source.stat().st_size if source and source.is_file() else 0
             output_bytes = output.stat().st_size if output.is_file() else 0
             logger.info("export stage=%s seconds=%.3f input_bytes=%d output_bytes=%d", previous_name.lower().replace(" ", "_"), elapsed, source_bytes, output_bytes)
         active_step[:] = [name, now]
@@ -903,7 +903,7 @@ def _export_worker(job_id: str, project_id: str, kind: str, source: Path, cues: 
     try:
         folder.mkdir(parents=True, exist_ok=True)
         log_path.write_text(f"Export job {job_id} ({kind})\n", encoding="utf-8")
-        logger.info("export stage=queued input_bytes=%d cues=%d", source.stat().st_size if source.is_file() else 0, len(cues))
+        logger.info("export stage=queued input_bytes=%d cues=%d", source.stat().st_size if source and source.is_file() else 0, len(cues))
         update(status="running", step="Preparing fonts", percent=0, indeterminate=False)
         step("Preparing fonts")
         while not _warmup_done.wait(.5):
@@ -913,8 +913,10 @@ def _export_worker(job_id: str, project_id: str, kind: str, source: Path, cues: 
                 raise ExportFailure("Export exceeded the maximum runtime while preparing fonts")
         if control["cancel"].is_set():
             raise ExportFailure("Export cancelled by the user")
-        step("Reading video")
-        metadata = probe_video(source)
+        step("Preparing green-screen canvas" if kind == "greenscreen" and source is None else "Reading video")
+        metadata = source_metadata or (probe_video(source) if source is not None else None)
+        if metadata is None:
+            raise ExportFailure("The source video metadata is unavailable")
         if metadata.get("duration"):
             deadline = started + max(600, metadata["duration"] * 8)
         update(indeterminate=not bool(metadata.get("duration")))
@@ -927,7 +929,7 @@ def _export_worker(job_id: str, project_id: str, kind: str, source: Path, cues: 
         if not output.is_file() or output.stat().st_size <= 0:
             raise ExportFailure("Export finished but the output file is missing or empty")
         update(status="done", step="Done", percent=100 if metadata.get("duration") else None, indeterminate=not bool(metadata.get("duration")), error=None)
-        logger.info("export stage=complete seconds=%.3f input_bytes=%d output_bytes=%d", time.monotonic() - started, source.stat().st_size if source.is_file() else 0, output.stat().st_size if output.is_file() else 0)
+        logger.info("export stage=complete seconds=%.3f input_bytes=%d output_bytes=%d", time.monotonic() - started, source.stat().st_size if source and source.is_file() else 0, output.stat().st_size if output.is_file() else 0)
     except BaseException as exc:
         logger.exception("Export job %s failed", job_id)
         try:

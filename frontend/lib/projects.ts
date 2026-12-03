@@ -56,12 +56,12 @@ export function createAudioProject(video: File, audio: File, language: string, s
   return postFormWithProgress<ProjectRecord>(`${backendUrl}/projects/audio-first`, body, onProgress);
 }
 
-export function startProjectExportWithVideo(id: string, kind: 'video' | 'greenscreen', style: unknown, timingOffset: number, video: File, onProgress: (progress: TransferProgress) => void) {
+export function startProjectExportWithVideo(id: string, kind: 'video' | 'greenscreen', style: unknown, timingOffset: number, video: File, onProgress: (progress: TransferProgress) => void, signal?: AbortSignal) {
   const body = new FormData();
   body.append('file', video, video.name);
   body.append('style_json', JSON.stringify(style));
   body.append('timing_offset', String(timingOffset));
-  return postFormWithProgress<ExportJob>(`${backendUrl}/projects/${encodeURIComponent(id)}/export/${kind}/upload`, body, onProgress);
+  return postFormWithProgress<ExportJob>(`${backendUrl}/projects/${encodeURIComponent(id)}/export/${kind}/upload`, body, onProgress, signal);
 }
 
 export function fetchProject(id: string) { return apiRequest<ProjectRecord>(`/projects/${encodeURIComponent(id)}`); }
@@ -74,8 +74,8 @@ export function fetchProjectCues(id: string) { return apiRequest<ApiCue[]>(`/pro
 export function saveProjectCues(id: string, cues: ApiCue[]) {
   return apiRequest<{ saved: number }>(`/projects/${encodeURIComponent(id)}/cues`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cues.map((cue, idx) => ({ ...cue, idx, words_json: cue.words || cue.words_json || [] }))) });
 }
-export function startProjectExport(id: string, kind: 'video' | 'greenscreen', style: unknown, timingOffset: number) {
-  return apiRequest<ExportJob>(`/projects/${encodeURIComponent(id)}/export/${kind}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ style, timingOffset }) });
+export function startProjectExport(id: string, kind: 'video' | 'greenscreen', style: unknown, timingOffset: number, frame?: { width?: number; height?: number; fps?: number }, signal?: AbortSignal) {
+  return apiRequest<ExportJob>(`/projects/${encodeURIComponent(id)}/export/${kind}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ style, timingOffset, ...frame }), signal });
 }
 export type ExportFeedback = { export_job_id: string; kind: 'video' | 'greenscreen'; liked: boolean; rating: number; issue_area?: 'timing' | 'caption_text' | 'appearance' | 'audio_video' | 'download' | 'other'; comment: string };
 export function submitExportFeedback(projectId: string, feedback: ExportFeedback) {

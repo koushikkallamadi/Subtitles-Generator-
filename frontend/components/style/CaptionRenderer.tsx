@@ -7,7 +7,7 @@ import { chunkHormoziWords } from '../../lib/hormoziCaptions';
 import { useVideoStore } from '../../store/videoStore';
 
 export type CaptionFrame = { width: number; height: number };
-type Props = { style: CaptionStyle; text: string; words?: WordTimestamp[]; activeWordIndex?: number; revealedWordIndex?: number; containerSize: CaptionFrame; className?: string };
+type Props = { style: CaptionStyle; text: string; words?: WordTimestamp[]; activeWordIndex?: number; revealedWordIndex?: number; containerSize: CaptionFrame; className?: string; maxWordsPerLineOverride?: number; maxLinesPerSubtitleOverride?: number };
 
 function HormoziCaptionBlock({ style, text, words, activeWordIndex, revealedWordIndex, containerSize, className }: Props) {
   const tokens = words?.length ? words : text.split(/\s+/).filter(Boolean).map((word, index) => ({ text: word, start: index, end: index + 1 }));
@@ -42,7 +42,7 @@ function rgba(hex: string, opacity: number) {
 }
 
 /** Builds every Premium word effect from one alphabetic-baseline glyph mask. */
-function renderWordLayer(word: string, font: string, fill: string, size: number, weight: number, width: number, height: number, scale: number, glow: { color: string; opacity: number; radius: number; frameHeight: number }, sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean }) {
+export function renderWordLayer(word: string, font: string, fill: string, size: number, weight: number, width: number, height: number, scale: number, glow: { color: string; opacity: number; radius: number; frameHeight: number }, sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean }) {
   const measure = document.createElement('canvas').getContext('2d')!;
   measure.font = `${weight} ${size}px ${font}`;
   const metrics = measure.measureText(word);
@@ -86,7 +86,7 @@ function renderWordLayer(word: string, font: string, fill: string, size: number,
   return { canvas, padX, padY, ascent: metrics.actualBoundingBoxAscent, width: wordWidth, height: wordHeight };
 }
 
-function drawPremiumBigWord(ctx: CanvasRenderingContext2D, word: string, x: number, y: number, settings: Parameters<typeof renderWordLayer>[1] extends never ? never : { font: string; fill: string; size: number; weight: number; width: number; height: number; scale: number; glow: { color: string; opacity: number; radius: number; frameHeight: number }; sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean } }) {
+export function drawPremiumBigWord(ctx: CanvasRenderingContext2D, word: string, x: number, y: number, settings: Parameters<typeof renderWordLayer>[1] extends never ? never : { font: string; fill: string; size: number; weight: number; width: number; height: number; scale: number; glow: { color: string; opacity: number; radius: number; frameHeight: number }; sweep: { enabled: boolean; position: number; intensity: number; width: number; angle: number; topEdge: boolean } }) {
   const layer = renderWordLayer(word, settings.font, settings.fill, settings.size, settings.weight, settings.width, settings.height, settings.scale, settings.glow, settings.sweep);
   ctx.drawImage(layer.canvas, x - layer.padX, y - layer.padY - layer.ascent, layer.canvas.width / settings.scale, layer.canvas.height / settings.scale);
 }
@@ -187,9 +187,11 @@ function PremiumCaptionBlock({ style, text, words, activeWordIndex, revealedWord
   </div>;
 }
 
-export default function CaptionRenderer({ style, text, words, activeWordIndex = -1, revealedWordIndex = activeWordIndex, containerSize, className }: Props) {
-  const maxWordsPerLine = useVideoStore((state) => state.maxWordsPerLine);
-  const maxLinesPerSubtitle = useVideoStore((state) => state.maxLinesPerSubtitle);
+export default function CaptionRenderer({ style, text, words, activeWordIndex = -1, revealedWordIndex = activeWordIndex, containerSize, className, maxWordsPerLineOverride, maxLinesPerSubtitleOverride }: Props) {
+  const storedMaxWordsPerLine = useVideoStore((state) => state.maxWordsPerLine);
+  const storedMaxLinesPerSubtitle = useVideoStore((state) => state.maxLinesPerSubtitle);
+  const maxWordsPerLine = maxWordsPerLineOverride ?? storedMaxWordsPerLine;
+  const maxLinesPerSubtitle = maxLinesPerSubtitleOverride ?? storedMaxLinesPerSubtitle;
   const tokens = (words?.length ? words.map((word) => word.text) : text.split(/\s+/)).filter(Boolean);
   const timed = Boolean(words?.length && words.length === tokens.length && words.every((word) => Number.isFinite(word.start) && Number.isFinite(word.end)));
   if (style.premium.enabled) {

@@ -2,6 +2,7 @@ import { PointerEvent as ReactPointerEvent, RefObject, useEffect, useLayoutEffec
 import { useVideoStore } from '../../store/videoStore';
 import type { Cue } from '../../store/videoStore';
 import { positionToPixels } from '../../lib/captionStyle';
+import type { CaptionStyle } from '../../lib/captionStyle';
 import CaptionRenderer from './CaptionRenderer';
 import { collectHormoziWords } from '../../lib/hormoziCaptions';
 
@@ -21,9 +22,24 @@ function frameBounds(video: HTMLVideoElement | null): Bounds | null {
   return { left: (outer.width - width) / 2, top: (outer.height - height) / 2, width, height };
 }
 
-export default function CaptionOverlay({ cue, cues = [], currentTime, videoRef }: { cue?: Cue; cues?: Cue[]; currentTime: number; videoRef: RefObject<HTMLVideoElement> }) {
-  const style = useVideoStore((state) => state.captionStyle);
-  const timingOffset = useVideoStore((state) => state.timingOffset);
+type CaptionOverlayProps = {
+  cue?: Cue;
+  cues?: Cue[];
+  currentTime: number;
+  videoRef: RefObject<HTMLVideoElement>;
+  styleOverride?: CaptionStyle;
+  timingOffsetOverride?: number;
+  maxWordsPerLineOverride?: number;
+  maxLinesPerSubtitleOverride?: number;
+  editable?: boolean;
+  disableTransitions?: boolean;
+};
+
+export default function CaptionOverlay({ cue, cues = [], currentTime, videoRef, styleOverride, timingOffsetOverride, maxWordsPerLineOverride, maxLinesPerSubtitleOverride, editable = true, disableTransitions = false }: CaptionOverlayProps) {
+  const storedStyle = useVideoStore((state) => state.captionStyle);
+  const style = styleOverride ?? storedStyle;
+  const storedTimingOffset = useVideoStore((state) => state.timingOffset);
+  const timingOffset = timingOffsetOverride ?? storedTimingOffset;
   const setStyle = useVideoStore((state) => state.setCaptionStyle);
   const [, setFrameRevision] = useState(0);
   const [premiumExtents, setPremiumExtents] = useState<CaptionExtents>({ left: 0, right: 0, top: 0, bottom: 0 });
@@ -36,6 +52,11 @@ export default function CaptionOverlay({ cue, cues = [], currentTime, videoRef }
   const cueKey = cue ? `${cue.start}-${cue.end}-${cue.text}` : '';
   const displayedCueKey = displayCue ? `${displayCue.start}-${displayCue.end}-${displayCue.text}` : '';
   useEffect(() => {
+    if (disableTransitions) {
+      setDisplayCue(cue);
+      setIsExiting(false);
+      return;
+    }
     if (cueKey === displayedCueKey) return;
     if (!premium.enabled || !displayCue) {
       setDisplayCue(cue);
@@ -48,7 +69,7 @@ export default function CaptionOverlay({ cue, cues = [], currentTime, videoRef }
       setIsExiting(false);
     }, premium.outDuration);
     return () => window.clearTimeout(timeout);
-  }, [cueKey, displayedCueKey, cue, premium.enabled, premium.outDuration, displayCue]);
+  }, [cueKey, displayedCueKey, cue, premium.enabled, premium.outDuration, displayCue, disableTransitions]);
   useEffect(() => {
     const parent = videoRef.current?.parentElement;
     if (!parent || typeof ResizeObserver === 'undefined') return;
@@ -56,7 +77,7 @@ export default function CaptionOverlay({ cue, cues = [], currentTime, videoRef }
     observer.observe(parent);
     return () => observer.disconnect();
   }, [videoRef]);
-  const renderedCue = displayCue || cue;
+  const renderedCue = disableTransitions ? cue : displayCue || cue;
   const timedWords = Boolean(renderedCue?.words?.length && renderedCue.words.length === renderedCue.text.split(/\s+/).filter(Boolean).length);
   const adjustedTime = currentTime - timingOffset;
   const hormoziWords = useMemo(() => style.hormozi.enabled
@@ -93,14 +114,14 @@ export default function CaptionOverlay({ cue, cues = [], currentTime, videoRef }
     setPremiumExtents((current) => Object.keys(next).some((key) => Math.abs(next[key as keyof CaptionExtents] - current[key as keyof CaptionExtents]) > 0.1) ? next : current);
   }, [premium.enabled, bounds?.left, bounds?.top, bounds?.width, bounds?.height, cueKey, displayedCueKey, activeWordIndex, style, videoRef]);
   useEffect(() => {
-    if (!cue || !bounds || !containerRef.current || premium.enabled) return;
+    if (!editable || !cue || !bounds || !containerRef.current || premium.enabled) return;
     const box = containerRef.current.getBoundingClientRect();
     const halfWidth = box.width / 2 / bounds.width * 100;
     const boxHeight = box.height / bounds.height * 100;
     const x = Math.max(halfWidth, Math.min(100 - halfWidth, style.position.x));
     const y = Math.max(boxHeight, Math.min(100, style.position.y));
     if (Math.abs(x - style.position.x) > .01 || Math.abs(y - style.position.y) > .01) setStyle({ position: { x, y } });
-  }, [cue, bounds?.width, bounds?.height, style.position.x, style.position.y, style.scale, setStyle, premium.enabled]);
+  }, [editable, cue, bounds?.width, bounds?.height, style.position.x, style.position.y, style.scale, setStyle, premium.enabled]);
   if ((!displayCue && !cue) || !bounds) return null;
   if (!renderedCue) return null;
   const renderPosition = premium.enabled ? {
@@ -137,9 +158,9 @@ export default function CaptionOverlay({ cue, cues = [], currentTime, videoRef }
   };
   const end = (event: ReactPointerEvent<HTMLElement>) => { pointer.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); };
   return <div key={`${renderedCue.start}-${style.animation}`} className={`absolute z-10 ${isExiting ? 'premium-caption-exit' : ''}`} style={{ left: bounds.left + position.x, top: bounds.top + position.y, transform: premium.enabled || style.hormozi.enabled ? 'translate(-50%, -50%)' : 'translate(-50%, -100%)', width: bounds.width, display: 'flex', justifyContent: 'center', animationDuration: isExiting ? `${premium.outDuration}ms` : undefined }}>
-    <div ref={containerRef} onPointerDown={(event) => begin(event, 'drag')} onPointerMove={move} onPointerUp={end} onPointerCancel={end} className="relative flex w-full max-w-full cursor-move touch-none select-none justify-center rounded-md px-1 py-0.5 text-center">
-      <CaptionRenderer className="caption-renderer-content" style={style} text={renderedCue.text} words={activeWords} activeWordIndex={activeWordIndex} revealedWordIndex={revealedWordIndex} containerSize={{ width: bounds.width, height: bounds.height }} />
-      <button type="button" aria-label="Resize captions" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => begin(event, 'resize')} onPointerMove={move} onPointerUp={end} onPointerCancel={end} className="absolute -bottom-2 -right-2 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-white bg-[#dc735c] shadow" />
+    <div ref={containerRef} onPointerDown={editable ? (event) => begin(event, 'drag') : undefined} onPointerMove={editable ? move : undefined} onPointerUp={editable ? end : undefined} onPointerCancel={editable ? end : undefined} className="relative flex w-full max-w-full cursor-move touch-none select-none justify-center rounded-md px-1 py-0.5 text-center">
+      <CaptionRenderer className="caption-renderer-content" style={style} text={renderedCue.text} words={activeWords} activeWordIndex={activeWordIndex} revealedWordIndex={revealedWordIndex} containerSize={{ width: bounds.width, height: bounds.height }} maxWordsPerLineOverride={maxWordsPerLineOverride} maxLinesPerSubtitleOverride={maxLinesPerSubtitleOverride} />
+      {editable && <button type="button" aria-label="Resize captions" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => begin(event, 'resize')} onPointerMove={move} onPointerUp={end} onPointerCancel={end} className="absolute -bottom-2 -right-2 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-white bg-[#dc735c] shadow" />}
     </div>
   </div>;
 }

@@ -54,6 +54,9 @@ class ExportRequest(BaseModel):
     style: dict[str, Any] | None = None
     captionStyle: dict[str, Any] | None = None
     timingOffset: float | None = None
+    width: int | None = Field(default=None, ge=320, le=7680)
+    height: int | None = Field(default=None, ge=320, le=7680)
+    fps: float | None = Field(default=None, ge=1, le=120)
 
 
 class ExportFeedbackRequest(BaseModel):
@@ -246,7 +249,7 @@ def start_project_export(project_id: str, kind: str, payload: ExportRequest | No
         if not export_service.subtitles_available:
             raise HTTPException(status_code=503, detail="FFmpeg subtitles filter/libass is unavailable. Install an FFmpeg build with libass (Windows: winget install -e --id Gyan.FFmpeg) and restart the backend.")
         source = project_media_path(project_id)
-        if source is None:
+        if source is None and kind == "video":
             raise HTTPException(status_code=409, detail="The source video file was deleted or has expired")
         cues = db.scalars(select(Cue).where(Cue.project_id == project_id).order_by(Cue.idx)).all()
         if not cues:
@@ -257,8 +260,19 @@ def start_project_export(project_id: str, kind: str, payload: ExportRequest | No
             style = settings_json.get("captionStyle") or {}
         offset = payload.timingOffset if payload and payload.timingOffset is not None else settings_json.get("timingOffset", 0)
         cue_data = [{"start": cue.start, "end": cue.end, "text": cue.text, "words_json": cue.words_json or []} for cue in cues]
+        synthetic_metadata = None
+        if source is None:
+            # A green-screen caption layer only needs canvas metadata and the
+            # audio-derived duration. It does not need the user's source video.
+            synthetic_metadata = {
+                "width": payload.width if payload and payload.width else 1080,
+                "height": payload.height if payload and payload.height else 1920,
+                "fps": str(payload.fps if payload and payload.fps else 30),
+                "duration": project.duration,
+                "has_video": True,
+            }
     try:
-        job_id, existing = start_job(project_id, kind, source, cue_data, style, float(offset or 0))
+        job_id, existing = start_job(project_id, kind, source, cue_data, style, float(offset or 0), synthetic_metadata)
     except export_service.ExportBusy:
         raise HTTPException(status_code=409, detail="An export is already running. Please try again shortly.")
     job = get_job(job_id) or {}
