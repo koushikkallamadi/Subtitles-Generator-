@@ -77,6 +77,8 @@ export default function ExportCards() {
     if (!projectId) { setExportErrors((current) => ({ ...current, [kind]: 'Save or upload this video as a project before exporting.' })); return; }
     if (kind === 'video' && !projectMediaAvailable && !localVideoFile) { setExportErrors((current) => ({ ...current, [kind]: 'The local video is no longer available. Pick it again to export this project.' })); return; }
     setExportErrors((current) => ({ ...current, [kind]: '' }));
+    // Use the same React/CSS caption renderer as the editor so exported captions
+    // keep identical layout and styling in both local and deployed environments.
     if (kind === 'video' && localVideoFile) {
       setLocalSaved(null);
       setLocalFallback('');

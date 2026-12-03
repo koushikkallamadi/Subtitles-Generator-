@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import html2canvas from 'html2canvas';
 import { ALL_FORMATS, BlobSource, Conversion, Input, Mp4OutputFormat, Output, Quality, StreamTarget } from 'mediabunny';
+import type { VideoSample } from 'mediabunny';
 import type { CaptionStyle } from './captionStyle';
 import type { Cue, WordTimestamp } from '../store/videoStore';
 import CaptionOverlay from '../components/style/CaptionOverlay';
@@ -11,7 +12,8 @@ import { chunkHormoziWords, collectHormoziWords } from './hormoziCaptions';
 import { cssFontFamily, fontForText } from './captionStyle';
 import { chunkPremiumWords, paddedGlyphWidth, selectPremiumChunk } from './premiumCaptions';
 
-type SaveFileHandle = { createWritable(): Promise<WritableStream<unknown> & { abort(reason?: unknown): Promise<void> }> };
+type SaveFileWritable = WritableStream<unknown> & { abort(reason?: unknown): Promise<void>; close(): Promise<void>; truncate(size: number): Promise<void> };
+type SaveFileHandle = { createWritable(): Promise<SaveFileWritable>; getFile(): Promise<File> };
 type SaveWindow = Window & { showSaveFilePicker?: (options: { suggestedName: string; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<SaveFileHandle> };
 export type LocalExportProgress = { percent: number; secondsRemaining: number | null };
 export class LocalExportUnavailableError extends Error { constructor(message: string) { super(message); this.name = 'LocalExportUnavailableError'; } }
@@ -65,6 +67,72 @@ function captionStateKey(cues: Cue[], cueIndex: number, active: number, revealed
   const revealIndex = style.reveal.enabled && timed ? revealed : -1;
   const highlightIndex = style.highlight.enabled && !style.wordEmphasis.enabled && timed ? active : -1;
   return `s:${cueIndex}:${revealIndex}:${highlightIndex}:${maxWords}:${maxLines}`;
+}
+
+type GpuCompositor = { draw(sample: VideoSample, caption: HTMLCanvasElement | null): HTMLCanvasElement };
+
+/** Composites the source and the editor-rendered caption bitmap on the GPU. */
+function createGpuCompositor(canvas: HTMLCanvasElement, width: number, height: number): GpuCompositor | null {
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
+  if (!gl) return null;
+  try {
+    const makeShader = (kind: number, source: string) => {
+      const shader = gl.createShader(kind);
+      if (!shader) throw new Error('Shader allocation failed');
+      gl.shaderSource(shader, source); gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error('Shader compilation failed');
+      return shader;
+    };
+    const vertex = makeShader(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; out vec2 uv; void main(){ uv=(p+1.0)*0.5; gl_Position=vec4(p,0.0,1.0); }');
+    const fragment = makeShader(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float; in vec2 uv; uniform sampler2D videoTex; uniform sampler2D captionTex; out vec4 color; void main(){ vec2 t=vec2(uv.x,1.0-uv.y); vec4 bg=texture(videoTex,t); vec4 fg=texture(captionTex,t); color=vec4(fg.rgb+bg.rgb*(1.0-fg.a),1.0); }');
+    const program = gl.createProgram();
+    if (!program) throw new Error('Program allocation failed');
+    gl.attachShader(program, vertex); gl.attachShader(program, fragment); gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error('Program linking failed');
+    const buffer = gl.createBuffer(), videoTexture = gl.createTexture(), captionTexture = gl.createTexture();
+    if (!buffer || !videoTexture || !captionTexture) throw new Error('GPU resource allocation failed');
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    gl.useProgram(program);
+    const position = gl.getAttribLocation(program, 'p');
+    gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform1i(gl.getUniformLocation(program, 'videoTex'), 0);
+    gl.uniform1i(gl.getUniformLocation(program, 'captionTex'), 1);
+    gl.viewport(0, 0, width, height);
+    for (const texture of [videoTexture, captionTexture]) {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, videoTexture);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, captionTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    let lastCaption: HTMLCanvasElement | null | undefined;
+    return {
+      draw(sample, caption) {
+        const frame = sample.toVideoFrame();
+        try {
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, videoTexture);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+        } finally { frame.close(); }
+        if (caption !== lastCaption) {
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, captionTexture);
+          if (caption) {
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, caption);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          } else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          lastCaption = caption;
+        }
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        return canvas;
+      },
+    };
+  } catch {
+    return null;
+  }
 }
 
 class CaptionDomCapture {
@@ -207,46 +275,121 @@ export async function exportVideoLocally(file: File, name: string, cues: Cue[], 
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
   const output = new Output({ format: new Mp4OutputFormat(), target: new StreamTarget(writable as WritableStream<import('mediabunny').StreamTargetChunk>) });
   const started = performance.now();
+  let totalDuration = 0;
   let conversion: Conversion | null = null;
   let frameCanvas: HTMLCanvasElement | null = null;
   let frameContext: CanvasRenderingContext2D | null = null;
+  let gpuCompositor: GpuCompositor | null = null;
   let captionCapture: CaptionDomCapture | null = null;
-  let totalDuration = 0;
-  let lastFrameProgressTime = -1;
+  let lastCaptionBitmap: HTMLCanvasElement | null = null;
+  let lastProcessEnd = 0;
+  let framesInTimingWindow = 0;
+  let totalProcessedFrames = 0;
+  let pipelineWaitMs = 0;
+  let captionRenderMs = 0;
+  let captionBitmapsCreated = 0;
+  let totalCaptionBitmapsCreated = 0;
+  let compositeSubmitMs = 0;
+  let processCallbackMs = 0;
+  let totalVideoCallbackMs = 0;
+  const progressSamples: { wall: number; media: number }[] = [];
   const abortConversion = () => { void conversion?.cancel().catch(() => undefined); };
   signal?.addEventListener('abort', abortConversion);
   try {
-    conversion = await Conversion.init({ input, output, video: { quality: new Quality('very-high'), hardwareAcceleration: 'prefer-hardware', process: async (sample) => {
-      if (totalDuration > 0 && (sample.timestamp - lastFrameProgressTime >= .5 || lastFrameProgressTime < 0)) {
-        lastFrameProgressTime = sample.timestamp;
-        const elapsedSeconds = (performance.now() - started) / 1000;
-        const speed = sample.timestamp > 0 ? sample.timestamp / Math.max(.001, elapsedSeconds) : 0;
-        onProgress({ percent: Math.max(0, Math.min(99, Math.round(sample.timestamp / totalDuration * 100))), secondsRemaining: speed > 0 ? Math.max(0, (totalDuration - sample.timestamp) / speed) : null });
-      }
+    totalDuration = await input.computeDuration();
+    if (!Number.isFinite(totalDuration) || totalDuration <= 0) throw new LocalExportUnavailableError('The browser could not read this video’s duration for export.');
+    const videoTrack = await input.getPrimaryVideoTrack();
+    const sourceWidth = videoTrack ? await videoTrack.getDisplayWidth() : 1920;
+    const sourceHeight = videoTrack ? await videoTrack.getDisplayHeight() : 1080;
+    // Cap the longest edge at 1920px (1080p portrait/landscape) and output at
+    // 30fps. This avoids software-encoding every 4K/60 frame on the user's CPU.
+    const outputScale = Math.min(1, 1920 / Math.max(sourceWidth, sourceHeight));
+    const outputWidth = Math.max(2, Math.floor(sourceWidth * outputScale / 2) * 2);
+    const outputHeight = Math.max(2, Math.floor(sourceHeight * outputScale / 2) * 2);
+    const audioTrack = await input.getPrimaryAudioTrack();
+    const sourceAudioBitrate = audioTrack ? await audioTrack.getAverageBitrate() : null;
+    const audioBitrate = audioTrack ? Math.max(64_000, Math.min(320_000, Math.round(sourceAudioBitrate || 192_000))) : undefined;
+    // Match the source's average data rate. Qualitative "very-high" produced
+    // a much higher bitrate than the original, making exports several times larger.
+    const sourceTotalBitrate = file.size * 8 / totalDuration;
+    const pixelRatio = Math.min(1, outputWidth * outputHeight / Math.max(1, sourceWidth * sourceHeight));
+    const videoBitrate = Math.max(300_000, Math.min(100_000_000, Math.round((sourceTotalBitrate * .88 - (audioBitrate || 0)) * pixelRatio)));
+    conversion = await Conversion.init({ input, output, copy: { mode: 'preferred' }, audio: audioTrack ? {} : undefined, video: {
+      width: outputWidth, height: outputHeight, fit: 'contain', frameRate: 30,
+      quality: new Quality({ bitrate: videoBitrate, bitrateMode: 'variable' }), hardwareAcceleration: 'prefer-hardware',
+      process: async (sample) => {
+      const callbackStarted = performance.now();
+      if (lastProcessEnd > 0) pipelineWaitMs += Math.max(0, callbackStarted - lastProcessEnd);
       if (!frameCanvas) {
         frameCanvas = document.createElement('canvas');
         frameCanvas.width = sample.displayWidth; frameCanvas.height = sample.displayHeight;
-        frameContext = frameCanvas.getContext('2d', { alpha: false });
+        gpuCompositor = createGpuCompositor(frameCanvas, sample.displayWidth, sample.displayHeight);
+        if (!gpuCompositor) {
+          // Use a fresh canvas if a WebGL context was created but is unusable.
+          frameCanvas = document.createElement('canvas');
+          frameCanvas.width = sample.displayWidth; frameCanvas.height = sample.displayHeight;
+          frameContext = frameCanvas.getContext('2d', { alpha: false });
+        }
         captionCapture = await CaptionDomCapture.create(file, cues, style, timingOffset, maxWords, maxLines, sample.displayWidth, sample.displayHeight);
       }
-      if (!frameContext || !frameCanvas || !captionCapture) throw new Error('This browser could not create the export frame canvas.');
+      if ((!frameContext && !gpuCompositor) || !frameCanvas || !captionCapture) throw new Error('This browser could not create the export frame canvas.');
       if (signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError');
-      frameContext.clearRect(0, 0, frameCanvas.width, frameCanvas.height);
-      sample.draw(frameContext, 0, 0);
+      const captionStarted = performance.now();
       const captionFrame = await captionCapture.render(sample.timestamp);
+      captionRenderMs += performance.now() - captionStarted;
+      if (captionFrame && captionFrame !== lastCaptionBitmap) { captionBitmapsCreated += 1; totalCaptionBitmapsCreated += 1; }
+      lastCaptionBitmap = captionFrame;
       if (signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError');
-      if (captionFrame) frameContext.drawImage(captionFrame, 0, 0);
+      const compositeStarted = performance.now();
+      if (gpuCompositor) {
+        const composited = gpuCompositor.draw(sample, captionFrame);
+        compositeSubmitMs += performance.now() - compositeStarted;
+        const callbackMs = performance.now() - callbackStarted;
+        processCallbackMs += callbackMs; totalVideoCallbackMs += callbackMs; totalProcessedFrames += 1;
+        framesInTimingWindow += 1;
+        lastProcessEnd = performance.now();
+        if (framesInTimingWindow === 100) {
+          console.info('[Padalu export timing] 100 frames', { frame: totalProcessedFrames, decodeAndQueueWaitMs: Math.round(pipelineWaitMs), captionRenderMs: Math.round(captionRenderMs), captionBitmapsCreated, webglSubmitMs: Math.round(compositeSubmitMs), frameCallbackMs: Math.round(processCallbackMs), note: 'decode wait includes scheduling/encoder backpressure; WebGL timing is CPU command submission' });
+          framesInTimingWindow = 0; pipelineWaitMs = 0; captionRenderMs = 0; captionBitmapsCreated = 0; compositeSubmitMs = 0; processCallbackMs = 0;
+        }
+        return composited;
+      }
+      frameContext!.clearRect(0, 0, frameCanvas.width, frameCanvas.height);
+      sample.draw(frameContext!, 0, 0);
+      if (captionFrame) frameContext!.drawImage(captionFrame, 0, 0);
+      compositeSubmitMs += performance.now() - compositeStarted;
+      const callbackMs = performance.now() - callbackStarted;
+      processCallbackMs += callbackMs; totalVideoCallbackMs += callbackMs; totalProcessedFrames += 1;
+      framesInTimingWindow += 1;
+      lastProcessEnd = performance.now();
+      if (framesInTimingWindow === 100) {
+        console.info('[Padalu export timing] 100 frames', { frame: totalProcessedFrames, decodeAndQueueWaitMs: Math.round(pipelineWaitMs), captionRenderMs: Math.round(captionRenderMs), captionBitmapsCreated, canvasCompositeMs: Math.round(compositeSubmitMs), frameCallbackMs: Math.round(processCallbackMs), note: 'decode wait includes scheduling/encoder backpressure' });
+        framesInTimingWindow = 0; pipelineWaitMs = 0; captionRenderMs = 0; captionBitmapsCreated = 0; compositeSubmitMs = 0; processCallbackMs = 0;
+      }
       return frameCanvas;
     } } });
     if (signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError');
     if (!conversion.isValid) throw new LocalExportUnavailableError('This browser cannot encode the selected video as MP4. Using the standard export instead.');
-    totalDuration = await input.computeDuration();
     conversion.onProgress = (fraction, processedTime) => {
-      const elapsedSeconds = (performance.now() - started) / 1000;
-      const speed = processedTime > 0 ? processedTime / Math.max(.001, elapsedSeconds) : 0;
-      onProgress({ percent: Math.max(0, Math.min(100, Math.round(fraction * 100))), secondsRemaining: speed > 0 ? Math.max(0, (totalDuration - processedTime) / speed) : null });
+      const now = performance.now();
+      progressSamples.push({ wall: now, media: processedTime });
+      while (progressSamples.length > 8 || (progressSamples.length > 2 && now - progressSamples[0].wall > 10_000)) progressSamples.shift();
+      const first = progressSamples[0], last = progressSamples[progressSamples.length - 1];
+      const wallSeconds = progressSamples.length > 1 ? (last.wall - first.wall) / 1000 : 0;
+      const mediaRate = wallSeconds > 0 ? (last.media - first.media) / wallSeconds : 0;
+      onProgress({ percent: Math.max(0, Math.min(100, Math.round(fraction * 100))), secondsRemaining: mediaRate > 0 ? Math.max(0, (totalDuration - processedTime) / mediaRate) : null });
     };
     await conversion.execute();
+    const totalWallMs = performance.now() - started;
+    console.info('[Padalu export timing] encoder request', { api: 'WebCodecs via Mediabunny', accelerationHint: 'prefer-hardware', actualHardwareSelection: 'not exposed by WebCodecs' });
+    console.info('[Padalu export timing] complete', { wallSeconds: Number((totalWallMs / 1000).toFixed(1)), durationSeconds: Number(totalDuration.toFixed(1)), outputFrames: totalProcessedFrames, captionBitmapsCreated: totalCaptionBitmapsCreated, outsideFrameCallbacksMs: Math.round(Math.max(0, totalWallMs - totalVideoCallbackMs)), outputFrameRate: 30, note: 'outside-frame time includes decode, encode, mux, and file writes; WebCodecs does not expose a separate encode timer' });
+    const exportedFile = await fileHandle.getFile();
+    if (exportedFile.size > file.size) {
+      const cleanup = await fileHandle.createWritable();
+      await cleanup.truncate(0);
+      await cleanup.close();
+      throw new LocalExportUnavailableError('The local export exceeded the original video size and was removed. Using the size-limited server export instead.');
+    }
     onProgress({ percent: 100, secondsRemaining: 0 });
     return { filename: `${cleanName}.mp4` };
   } catch (error) {
